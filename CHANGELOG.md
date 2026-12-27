@@ -2,23 +2,40 @@
 
 ## Unreleased
 
-- [Nginx 监控](docs/monitor.md#nginx-监控历史兼容性)按路由和窗口校验历史库，防止误报恢复。升级后请为 Nginx 监控新建历史库，旧库可用 `dashboard` 只读查看。
-- [Nginx monitoring](docs/monitor.md#english) now checks the route and window before reusing history to prevent false recoveries. Start a fresh Nginx history file on upgrade. Use `dashboard` to read older files.
+## v0.5.0
 
-- [CRI 混合日志](examples/cri)新增 `--cri-request-message`，在诊断、监控和断点续读时按消息名、方法与固定路径筛选毫秒级请求。原格式和原检查点继续可用。
-- [Mixed CRI logs](examples/cri#english) can opt into `--cri-request-message` for exact HTTP request filtering in `diagnose`, `monitor` and `tail`. Existing schemas and checkpoints keep their defaults. Use keyed fields for `outcomes.CRIOptions`.
+**API latency and business outcomes · 接口耗时与业务结果诊断**
 
-- [告警排序](docs/monitor-ai.md)新增 DeepSeek 官方接口与 OpenAI Responses API，显式选择 Ollama Cloud 时默认使用 DeepSeek V4.1 Flash 1214 和 max 思考，支持进程级次数预算、单次输出上限和已知或未知用量统计。
-- [Monitor ranking](docs/monitor-ai.md#english) adds opt-in DeepSeek and OpenAI providers, per-process admission limits, output caps and explicit accounting for missing usage.
+Find routes with persistently high latency, distinguish an HTTP 200 from a successful operation and follow the evidence through recovery. The demo uses fictional data and requires no model key.
 
-- [单服务 CRI 导出](examples/cri)支持固定窗口和监控。`tail` 在 Linux 和 macOS 上按检查点汇总 CRI 或业务结果 JSONL，报告轮转和截断缺口。
-- [CRI replay and incremental reads](examples/cri#english) add fixed-window diagnosis, monitoring and resumable local batches with rotation and truncation warnings.
+**升级注意 · Nginx history**
 
-- [业务结果回放](examples/outcomes)支持按服务映射结果码，区分 HTTP 200 下的业务失败、取消、未知和独立的 5xx 计数。附[可复现的运行资源记录](docs/resources.md)。
-- [Business outcomes](examples/outcomes#english) adds local per-service result mappings, standalone diagnosis, joint replay and monitoring. [Reproduce CPU and memory measurements](docs/resources.md).
+升级后首次使用 Nginx 监控时，请给 `--history` 指定一个新文件。停止旧监控后，可用 `./opsagent dashboard --history old.db` 只读浏览原记录。新库不继承旧告警及冷却状态。
 
-- [持续偏慢诊断](docs/guide.md#持续偏慢的接口源码版)支持在快照、Nginx 回放和监控中显式指定 `--api-p95-ms`。默认规则不变。Nginx 双窗汇总新增 P50 与 P99。更改阈值后请使用独立的监控历史文件。
-- [API latency](docs/guide.en.md#sustained-api-latency-source-checkout) adds an optional P95 threshold, a two-window signal and `sdk.Client.WithAPIP95ThresholdMS`. Nginx summaries add `p50_ms` and `p99_ms`. Users constructing `nginxlog.Window` in Go should use keyed fields. The API snapshot schema is unchanged.
+Use a fresh Nginx history file even if you keep the defaults. History now checks the route and window to prevent a healthy endpoint from clearing a different endpoint’s alert. Old files remain readable in the dashboard.
+
+### 离线体验 · Try it offline
+
+解压原生程序包，执行以下命令，打开 [本机控制台](http://127.0.0.1:8787/)。选择 `/orders/:id`，观察慢请求、缺失、低样本与恢复。按 Ctrl+C 结束演练。
+
+```sh
+./opsagent monitor --demo --every 5s --dashboard 8787
+```
+
+[Dashboard guide / 控制台指南](https://github.com/sky-bai/opsagent/blob/v0.5.0/docs/monitor.md) · [Preview / 预览](https://github.com/sky-bai/opsagent/blob/v0.5.0/docs/assets/route-trend.png)
+
+### 功能与限制 · Highlights and limits
+
+- **慢接口排行与趋势**　用 `--rank-routes` 配置 Nginx 路由模板，按当前窗口 P95 排行。趋势图和键盘可访问的明细表展示 P50、P95、P99，区分真实零值、低样本与缺失。The local chart uses the latest check and up to 100 saved transitions. Repeated checks are not a continuous time series.
+- **持续偏慢**　用 `--api-p95-ms` 在快照、Nginx 回放和监控中检查绝对耗时。原有相对规则仍然生效。The Go SDK adds `WithAPIP95ThresholdMS`. Use keyed literals for `nginxlog.Window` and `outcomes.CRIOptions`. Snapshot JSON is unchanged.
+- **业务结果**　[按服务映射结果码](https://github.com/sky-bai/opsagent/tree/v0.5.0/examples/outcomes)，识别 HTTP 200 下的业务失败，取消和未知结果不进入失败率分母。Business outcomes and HTTP 5xx counts are independent.
+- **容器日志**　[按消息、方法和路径筛选单服务 CRI 日志](https://github.com/sky-bai/opsagent/tree/v0.5.0/examples/cri)。Linux 和 macOS 可用 `tail` 断点续读 CRI 或业务结果 JSONL，并报告轮转或截断缺口。The monitor checks a fixed export each round. Incremental batches do not send notifications or call a model.
+- **可选云端排序**　[DeepSeek、OpenAI Responses 和 Ollama Cloud](https://github.com/sky-bai/opsagent/blob/v0.5.0/docs/monitor-ai.md) 默认关闭。显式开启后会发送汇总证据，可能产生费用。The default budget is three attempts per monitor process. Restarts reset the counter. Unknown usage is tracked separately. This is not a billing cap.
+- **源码示例**　[慢接口与恢复](https://github.com/sky-bai/opsagent/tree/v0.5.0/examples/incidents/steady-latency) · [设备指令轮询](https://github.com/sky-bai/opsagent/tree/v0.5.0/examples/incidents/device-command-polling) · [Markdown 交接报告](https://github.com/sky-bai/opsagent/tree/v0.5.0/examples/sdk-client/markdown) · [消息队列清空](https://github.com/sky-bai/opsagent/tree/v0.5.0/examples/sdk-client/mqdiag) · [Synthetic resource measurements](https://github.com/sky-bai/opsagent/blob/v0.5.0/docs/resources.md)
+
+感谢 [@walmart4676](https://github.com/walmart4676) 和 [@yaoboyuzuishuai](https://github.com/yaoboyuzuishuai) 贡献示例、回归测试、排行、趋势图和历史隔离修复。
+
+[Full comparison / 完整变更](https://github.com/sky-bai/opsagent/compare/v0.4.0...v0.5.0)
 
 ## v0.4.0
 

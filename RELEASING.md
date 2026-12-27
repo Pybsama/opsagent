@@ -7,7 +7,7 @@ Choose a [release](https://github.com/sky-bai/opsagent/releases) and an empty di
 以下示例在 Linux x86-64 上运行。Apple 芯片的 Mac 将 `linux_amd64` 换成 `darwin_arm64`。务必逐步确认命令成功。校验值可以发现文件损坏。独立验证发布者身份还需要可信的外部凭据。
 
 ```sh
-version=v0.4.0
+version=v0.5.0
 base="https://github.com/sky-bai/opsagent/releases/download/$version"
 file="opsagent_$version"_linux_amd64.tar.gz
 curl -fLO "$base/SHA256SUMS" && curl -fLO "$base/$file" &&
@@ -15,9 +15,9 @@ curl -fLO "$base/SHA256SUMS" && curl -fLO "$base/$file" &&
   tar -xzf "$file" && ./opsagent -case slow
 ```
 
-Expect `orders-api`, a P95 increase from 120 to 3,200 ms and a database lead to investigate. Samples are synthetic. The program works without a model key. The SDK can be pinned in an external Go module with `go get github.com/sky-bai/opsagent/pkg/sdk@v0.4.0`.
+Expect `orders-api`, a P95 increase from 120 to 3,200 ms and a database lead to investigate. Samples are synthetic. The program works without a model key. The SDK can be pinned in an external Go module with `go get github.com/sky-bai/opsagent/pkg/sdk@v0.5.0`.
 
-The native archives include the [offline incident walkthrough](examples/incident) and its fictional files. From the unpacked directory, try `./opsagent diagnose --file examples/nginx/timed.jsonl --service orders-api --route /orders/:id --app-log examples/incident/app.jsonl --host-file examples/incident/host.json --db-snapshot examples/incident/db.json`. Linux live CPU and memory sampling requires procfs. Offline replay works on macOS too.
+The native archives include [mixed CRI logs](examples/cri#english), [business outcomes](examples/outcomes#english) and the [offline incident walkthrough](examples/incident) and its fictional files. From the unpacked directory, try `./opsagent diagnose --file examples/nginx/timed.jsonl --service orders-api --route /orders/:id --app-log examples/incident/app.jsonl --host-file examples/incident/host.json --db-snapshot examples/incident/db.json`. Linux live CPU and memory sampling requires procfs. Offline replay works on macOS too.
 
 ## Container · 容器
 
@@ -30,14 +30,18 @@ curl -fLO "$base/$image_file" &&
 ```
 
 ```sh
-docker load -i opsagent_v0.4.0_docker_linux_amd64.tar.gz
+docker load -i opsagent_v0.5.0_docker_linux_amd64.tar.gz
 docker run --rm --pull=never --network=none --read-only --cap-drop=ALL \
-  --security-opt=no-new-privileges=true ghcr.io/sky-bai/opsagent:v0.4.0 -case slow
+  --security-opt=no-new-privileges=true ghcr.io/sky-bai/opsagent:v0.5.0 -case slow
 ```
 
 镜像仅用于离线回放，无 Shell、系统 CA 证书包和默认可写数据目录。外部配置需单独只读挂载。`-serve` 仅监听容器内的回环地址，端口映射无法把它变成外部服务。镜像不包含模型或真实监控数据。Apple 芯片的 Mac 优先选原生程序包。
 
 ## Upgrade · 升级与回退
+
+**v0.5.0 · Nginx** 升级时先停止旧监控，保留旧程序、配置与历史库。请为新版 `monitor --nginx-file` 指定新的 `--history` 文件。新库不继承告警和冷却计时。旧记录可用 `./opsagent dashboard --history old.db` 只读查看。需要回退时把旧程序、原配置和原历史库配套使用。
+
+Stop the old Nginx monitor and keep its binary, configuration and history together. v0.5.0 requires a fresh history file because earlier files lack the route and window identity. The new journal starts without previous alerts or cooldowns. Use `dashboard --history old.db` to browse the earlier events. See the [monitor guide](docs/monitor.md#english).
 
 0.x interfaces may change. Keep the previous binary or digest and the matching configuration. Read the [changelog](CHANGELOG.md), unpack into a fresh directory and compare `-case slow -json` and `eval -check` before switching. Run your SDK tests against the pinned module. Roll back the binary and configuration together. Test persistence changes on a separate copy. There is no cross-version migration guarantee for task history.
 
