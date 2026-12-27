@@ -46,6 +46,8 @@ Alternatively, [download v0.5.0](https://github.com/sky-bai/opsagent/releases/ta
 
 [Read a CRI export or resume a local log after restart](examples/cri#english). The checkpoint reader runs on Linux and macOS without cluster access. Build `tail` from source to see remaining bytes, catch-up status and matched event ages in each batch.
 
+[Numbered archive recovery](examples/cri#numbered-archive-recovery) · [Paired Linux tests](docs/resources/rotation-recovery.md#english-summary)
+
 **Business outcomes.** [Replay business failures under HTTP 200](examples/outcomes#english) · [Review CPU time, peak RSS and elapsed time](docs/resources.md). The native archives include the outcome fixtures. The measurement scripts require a source checkout.
 
 **Incident monitor.** [Follow an alert through recovery](docs/monitor.md#english) or [replay short samples](examples/sources#english). From an unpacked native archive, run the command below and open the [loopback dashboard](http://127.0.0.1:8787/). The demo needs no credentials.

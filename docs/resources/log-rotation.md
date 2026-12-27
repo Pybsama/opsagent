@@ -2,6 +2,8 @@
 
 [GitHub Actions 实测](https://github.com/sky-bai/opsagent/actions/runs/52111167019) · [逐批 JSON 与缺失区间](log-rotation.json) · [实测提交 7b04d9d](https://github.com/sky-bai/opsagent/tree/7b04d9d6e123f7873f47c3be31486883d814a688) · [资源记录](../resources.md)
 
+> 本文保留单文件模式的历史基线。开启归档续读后的实测见[七组新旧版对照](rotation-recovery.md)。
+
 **换文件时存在漏读风险。** 读取进程会从新文件开头继续，但不会自动补读旧文件尾部。持续写入时重命名轮转 6 次，本次有 78,000 条记录未进入汇总。提前暂停写入并留出追平窗口的对照组没有缺失。两组的轮转信号都是 6 次。
 
 ## 结果
@@ -62,7 +64,7 @@ The reader resumed at the new path but left unread tails in prior files. The liv
 
 ## 复现
 
-在 [Linux log rotation](https://github.com/sky-bai/opsagent/actions/workflows/log-rotation.yml) 选择 **Run workflow** 可在所选版本复跑七档。任务摘要显示完整性与缺失区间，日志中搜索 `ROTATION_RESULT` 可取回逐批 JSON。手动运行不会覆盖已归档的记录。
+在 [Linux log rotation](https://github.com/sky-bai/opsagent/actions/workflows/log-rotation.yml) 选择 **Run workflow** 可执行当前的[双版本对照](rotation-recovery.md)。本文原始单版本测法需使用实测提交。任务摘要显示完整性与缺失区间，日志中搜索 `ROTATION_RESULT` 可取回逐批 JSON。手动运行不会覆盖已归档的记录。
 
 也可以在本文所列提交的仓库根目录使用 Linux、Go 和 Python 3 复跑一个场景。脚本不会读取现有业务日志。
 
@@ -78,7 +80,7 @@ The reader resumed at the new path but left unread tails in prior files. The liv
 )
 ```
 
-[工作流](../../.github/workflows/log-rotation.yml) · [压测脚本](../../scripts/log_rotation.py) · [对账测试](../../scripts/test_log_rotation.py) · [读取与检查点逻辑](../../internal/logcursor/consume.go)
+[工作流](https://github.com/sky-bai/opsagent/blob/7b04d9d6e123f7873f47c3be31486883d814a688/.github/workflows/log-rotation.yml) · [压测脚本](https://github.com/sky-bai/opsagent/blob/7b04d9d6e123f7873f47c3be31486883d814a688/scripts/log_rotation.py) · [对账测试](https://github.com/sky-bai/opsagent/blob/7b04d9d6e123f7873f47c3be31486883d814a688/scripts/test_log_rotation.py) · [读取与检查点逻辑](https://github.com/sky-bai/opsagent/blob/7b04d9d6e123f7873f47c3be31486883d814a688/internal/logcursor/consume.go)
 
 ## 适用范围
 
