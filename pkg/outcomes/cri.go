@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sky-bai/opsagent/pkg/applog"
 )
@@ -22,6 +23,11 @@ type CRIOptions struct {
 	Options
 	Route, Method string
 	Batch         bool
+
+	// RequestMessage opts into mixed application logs. Match the top-level
+	// message, an exact Method and a literal Route against method and path.
+	// duration is in milliseconds. Business outcomes are always unknown.
+	RequestMessage string
 }
 
 // CRIResult reports stream counts and nearest-rank latencies for Matched
@@ -38,8 +44,9 @@ type CRIResult struct {
 }
 
 var (
-	methodName = regexp.MustCompile(`^[A-Z]+(-[A-Z]+)*$`)
-	routePart  = regexp.MustCompile(`^([A-Za-z0-9_.~-]+|:[A-Za-z_][A-Za-z0-9_]*)$`)
+	requestName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
+	methodName  = regexp.MustCompile(`^[A-Z]+(-[A-Z]+)*$`)
+	routePart   = regexp.MustCompile(`^([A-Za-z0-9_.~-]+|:[A-Za-z_][A-Za-z0-9_]*)$`)
 )
 
 // Accept /, literals and named parameters such as /orders/:id. No URL
@@ -67,6 +74,10 @@ func (opts CRIOptions) Validate() error {
 }
 
 func (opts CRIOptions) validateFilters() error {
+	if opts.RequestMessage != "" && (!requestName.MatchString(opts.RequestMessage) ||
+		opts.Method == "" || opts.Route == "" || strings.Contains(opts.Route, ":") || opts.Mapping != nil) {
+		return errors.New("outcomes: CRI request mode requires a message identifier, method, literal path and no outcome mapping")
+	}
 	if opts.Method != "" && (len(opts.Method) >= applog.MaxLineBytes || !methodName.MatchString(opts.Method)) {
 		return errors.New("outcomes: invalid CRI method filter")
 	}
@@ -80,7 +91,9 @@ func (opts CRIOptions) validateFilters() error {
 // object separated by spaces per line. The outer timestamp is authoritative.
 // Each object needs service, status, uppercase method, route template and
 // integer duration_ms (0..86400000). Business results follow Read.
-// Every line is validated, including filtered and out-of-window records.
+// With RequestMessage, complete text lines and unrelated JSON objects are
+// filtered. The outer timestamp and framing are still checked on every line.
+// All selected message objects are validated before method or path filtering.
 // Limits are 8 MiB per input and under 16 KiB per line. Any error returns
 // a zero result. Cancellation is checked between records and after sorting.
 func ReadCRI(ctx context.Context, r io.Reader, opts CRIOptions) (CRIResult, error) {
@@ -133,6 +146,9 @@ func (opts CRIOptions) parseCRI(line []byte) (record, bool, error) {
 		return record{}, false, errors.New("unknown CRI tag, expected F")
 	}
 
+	if opts.RequestMessage != "" {
+		return opts.parseRequest(string(parts[0]), string(parts[1]) == "stderr", parts[3])
+	}
 	obj := object(parts[3])
 	rec, ok := opts.classify(string(parts[0]), obj)
 	if !ok {
@@ -149,4 +165,40 @@ func (opts CRIOptions) parseCRI(line []byte) (record, bool, error) {
 	rec.stderr = string(parts[1]) == "stderr"
 	match := (opts.Method == "" || opts.Method == method) && (opts.Route == "" || opts.Route == route)
 	return rec, match, nil
+}
+
+// Mixed logs may include plain startup output. Never search it or nested
+// values for a marker. An object-shaped line must decode without ambiguity.
+func (opts CRIOptions) parseRequest(ts string, stderr bool, payload []byte) (record, bool, error) {
+	at, ok := recordTime(ts)
+	if !ok || !utf8.Valid(payload) {
+		return record{}, false, errors.New("invalid CRI time or encoding")
+	}
+	payload = bytes.TrimSpace(payload)
+	if len(payload) == 0 || payload[0] != '{' {
+		return record{}, false, nil
+	}
+	obj := object(payload)
+	if obj == nil {
+		return record{}, false, errors.New("invalid CRI application object")
+	}
+	if service, present := obj["service"]; present && service != opts.Service {
+		return record{}, false, errors.New("CRI service mismatch")
+	}
+	if obj["message"] != opts.RequestMessage {
+		return record{}, false, nil
+	}
+
+	method, _ := obj["method"].(string)
+	path, _ := obj["path"].(string)
+	status, _ := obj["status"].(json.Number)
+	duration, _ := obj["duration"].(json.Number)
+	code, codeErr := status.Int64()
+	ms, msErr := duration.Int64()
+	if !methodName.MatchString(method) || !strings.HasPrefix(path, "/") ||
+		codeErr != nil || code < 100 || code > 599 || msErr != nil || ms < 0 || ms > (24*time.Hour).Milliseconds() {
+		return record{}, false, errors.New("invalid CRI request method, path, status or duration")
+	}
+	rec := record{at: at, status: int16(code), ms: int32(ms), stderr: stderr, outcome: "unknown"}
+	return rec, method == opts.Method && path == opts.Route, nil
 }

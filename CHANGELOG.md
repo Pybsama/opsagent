@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- [CRI 混合日志](examples/cri)新增 `--cri-request-message`，在诊断、监控和断点续读时按消息名、方法与固定路径筛选毫秒级请求。原格式和原检查点继续可用。
+- [Mixed CRI logs](examples/cri#english) can opt into `--cri-request-message` for exact HTTP request filtering in `diagnose`, `monitor` and `tail`. Existing schemas and checkpoints keep their defaults. Use keyed fields for `outcomes.CRIOptions`.
+
 - [告警排序](docs/monitor-ai.md)新增 DeepSeek 官方接口与 OpenAI Responses API，显式选择 Ollama Cloud 时默认使用 DeepSeek V4.1 Flash 1214 和 max 思考，支持进程级次数预算、单次输出上限和已知或未知用量统计。
 - [Monitor ranking](docs/monitor-ai.md#english) adds opt-in DeepSeek and OpenAI providers, per-process admission limits, output caps and explicit accounting for missing usage.
 

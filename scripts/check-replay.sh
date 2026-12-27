@@ -121,3 +121,9 @@ cri=(--file "$fixtures/cri/requests.cri" --source cri --service orders-api
   jq -e '.start_offset == 0 and .end_offset > 0 and .result.matched == 3'
 "$cli" tail "${cri[@]}" --checkpoint "$tmp/requests.cursor" |
   jq -e '.start_offset == .end_offset and .result == null'
+
+echo "Checking mixed CRI application requests"
+"$cli" diagnose --source cri --service orders-api --file "$fixtures/cri/mixed.cri" \
+  --cri-request-message request.done --method POST --route /checkout --api-p95-ms 2000 --json |
+  jq -e '.matched == 2 and .filtered == 4 and .p95_ms == 2100 and .unknown == 2 and
+    .failure_rate == null and .errors_5xx == 0 and (.signals | length) == 1'

@@ -41,6 +41,8 @@ func (reg *Registry) diagnoseCLI(ctx context.Context, args []string, out io.Writ
 	singleString(fs, &source, "source", "cri（单服务容器日志）、nginx（入口与可选补充证据）、app（单窗日志统计）、outcomes（业务结果）或 mysql、redis、rabbitmq（短采样文件）")
 	singleString(fs, &path, "file", "单服务固定导出文件，最多 8 MiB（必填）")
 	var opts nginxlog.Options
+	var criMessage string
+	bindCRIMessage(fs, &criMessage)
 	var apiP95MS int
 	bindAPIP95(fs, &apiP95MS)
 	singleString(fs, &opts.Service, "service", "服务名，单独读取 Nginx 时默认 nginx，其他模式必填")
@@ -59,6 +61,9 @@ func (reg *Registry) diagnoseCLI(ctx context.Context, args []string, out io.Writ
 		return err
 	}
 	usage := errors.New("请指定数据源和文件，联合排查、cri、app 和 outcomes 模式需指定服务名，详见 diagnose -h")
+	if criMessage != "" && (source != "cri" || files.outcomes.config != "") {
+		return usage
+	}
 	if path == "" || apiP95MS != 0 && source != "nginx" && source != "cri" {
 		return usage
 	}
@@ -88,7 +93,7 @@ func (reg *Registry) diagnoseCLI(ctx context.Context, args []string, out io.Writ
 		}
 		return diagnoseCRI(ctx, path, outcomes.CRIOptions{
 			Options: outcomes.Options{Service: opts.Service, End: opts.End, Duration: opts.Duration, Mapping: files.outcomes.mapping},
-			Route:   opts.Route, Method: opts.Method,
+			Route:   opts.Route, Method: opts.Method, RequestMessage: criMessage,
 		}, apiP95MS, *asJSON, out)
 	}
 	if source == "app" || source == "outcomes" {

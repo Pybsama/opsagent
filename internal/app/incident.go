@@ -92,7 +92,10 @@ func (m *monitor) summarize(at time.Time, samples []sourceSample, missing []stri
 	}
 	for _, o := range h {
 		e.Signals = append(e.Signals, o.Signals...)
-		if (o.Tool == "outcomes" || o.Tool == "cri") && o.Values["decidable"] == 0 {
+		// Request-only CRI monitors check HTTP status and latency. A valid
+		// sample has no business verdict by design. Read failures remain missing.
+		needsOutcome := o.Tool == "outcomes" || o.Tool == "cri" && m.cfg.criMessage == ""
+		if needsOutcome && o.Values["decidable"] == 0 {
 			e.Missing = append(e.Missing, o.Tool)
 		}
 	}
@@ -110,7 +113,11 @@ func (m *monitor) summarize(at time.Time, samples []sourceSample, missing []stri
 		e.Findings = append(e.Findings, Finding{Hypothesis: lead, Verify: check, Sources: []string{source}})
 	}
 	if o := h.get("cri"); len(o.Signals) > 0 {
-		add("cri", strings.Join(o.Signals, "、"), "按请求方法与路由模板核对慢请求、HTTP 状态和业务结果，检查结果码映射。")
+		check := "按请求方法与路由模板核对慢请求、HTTP 状态和业务结果，检查结果码映射。"
+		if m.cfg.criMessage != "" {
+			check = "按请求方法与路径核对耗时和 HTTP 状态。业务结果未知，需另行核实。"
+		}
+		add("cri", strings.Join(o.Signals, "、"), check)
 	}
 	if len(h.get("aliyun").Signals) > 0 {
 		add("aliyun", "ECS 实例 CPU 使用率高", "核对同一实例的进程占用和请求峰值，确认是否与受影响请求重合。")
