@@ -63,70 +63,142 @@ func windowBounds(end time.Time, width time.Duration) bool {
 // is saved until it closes. Later matches fail the batch. On error the
 // window is unchanged. Limits: 20 million matches and 262144 bins in memory.
 func (w *CRIWindow) Add(ctx context.Context, input io.Reader, opts CRIOptions, end time.Time, width time.Duration) error {
-	end = end.UTC()
-	if !opts.Batch || !windowBounds(end, width) {
-		return errCRIWindow
-	}
-	if err := opts.Validate(); err != nil {
+	windows := []CRIWindow{*w}
+	if err := addCRIWindows(ctx, input, []CRIOptions{opts}, windows, nil, end, width); err != nil {
 		return err
 	}
-	start, future := end.Add(-width), end.Add(time.Minute)
-	next := make(map[int64]*criMinute)
-	bucket := func(at time.Time) *criMinute {
-		k := at.Truncate(time.Minute).Unix()
-		m := next[k]
-		if m == nil {
-			m = &criMinute{MS: make(map[int32]int)}
-			next[k] = m
-		}
-		return m
+	*w = windows[0]
+	return nil
+}
+
+// AddCRIRoutes advances 2 to 8 windows in one scan of a complete CRI batch.
+// Set Batch=true. Options must differ only by distinct, nonempty method
+// and route pairs. Each pair is matched exactly.
+// Use the same Mapping instance and keep the order fixed across batches.
+// Each request counts toward at most one histogram and toward OtherRequests
+// on the other routes. The 20 million matches and 262144 histogram bins
+// allowed by Add are shared across all windows. An error changes none.
+func AddCRIRoutes(ctx context.Context, input io.Reader, opts []CRIOptions, windows []CRIWindow, end time.Time, width time.Duration) error {
+	if len(opts) < 2 || len(opts) > 8 || len(opts) != len(windows) {
+		return errCRIWindow
 	}
+	index := make(map[criRoute]int, len(opts))
+	for i, o := range opts {
+		key := criRoute{o.Method, o.Route}
+		_, duplicate := index[key]
+		if o.Method == "" || o.Route == "" || duplicate || o.Options != opts[0].Options ||
+			o.RequestMessage != opts[0].RequestMessage || o.LatencyThresholdMS != opts[0].LatencyThresholdMS {
+			return errCRIWindow
+		}
+		index[key] = i
+	}
+	return addCRIWindows(ctx, input, opts, windows, index, end, width)
+}
+
+func (m *criMinute) observe(r record) {
+	m.MS[r.ms]++
+	if r.stderr {
+		m.Stderr++
+	}
+	if r.status >= 500 {
+		m.Errors5xx++
+	}
+	switch r.outcome {
+	case "success":
+		m.Success++
+	case "failure":
+		m.Failure++
+		if r.status == 200 {
+			m.HTTP200Failures++
+		}
+	case "cancelled":
+		m.Cancelled++
+	default:
+		m.Unknown++
+	}
+}
+
+func (w *CRIWindow) bucket(k int64) *criMinute {
+	m := w.minutes[k]
+	if m == nil {
+		m = &criMinute{MS: make(map[int32]int)}
+		w.minutes[k] = m
+	}
+	return m
+}
+
+func addCRIWindows(ctx context.Context, input io.Reader, opts []CRIOptions, windows []CRIWindow, index map[criRoute]int, end time.Time, width time.Duration) error {
+	end = end.UTC()
+	if !windowBounds(end, width) {
+		return errCRIWindow
+	}
+	next := make([]CRIWindow, len(opts))
+	for i, o := range opts {
+		if !o.Batch {
+			return errCRIWindow
+		}
+		if err := o.Validate(); err != nil {
+			return err
+		}
+		next[i].minutes = make(map[int64]*criMinute)
+	}
+	start, future := end.Add(-width), end.Add(time.Minute)
+	// Tally all valid requests once. Derive other traffic per minute after
+	// reading, avoiding a histogram or counter update per route per line.
+	requests := make(map[int64]int)
 	parse := func(line []byte) (record, bool, error) {
-		r, match, err := opts.parseCRI(line)
-		// Plain text and unrelated mixed messages have no request status.
+		r, route, err := opts[0].decodeCRI(line)
 		if err != nil || r.status == 0 || r.at.Before(start) {
 			return record{}, false, err
 		}
-		if !match {
-			if r.at.Before(future) {
-				bucket(r.at).Others++
+		k := r.at.Truncate(time.Minute).Unix()
+		i, match := index[route]
+		if index == nil {
+			match = route.matches(opts[0]) // Add also allows unfiltered reads.
+		}
+		if !r.at.Before(future) {
+			if match {
+				return record{}, false, errors.New("CRI event beyond current minute")
 			}
 			return record{}, false, nil
 		}
-		if !r.at.Before(future) {
-			return record{}, false, errors.New("CRI event beyond current minute")
+		requests[k]++
+		if match {
+			next[i].bucket(k).observe(r)
 		}
-		return r, true, nil
+		return r, match, nil
 	}
-	_, err := opts.Options.read(ctx, input, true, parse, func(r record) {
-		m := bucket(r.at)
-		m.MS[r.ms]++
-		if r.stderr {
-			m.Stderr++
-		}
-		if r.status >= 500 {
-			m.Errors5xx++
-		}
-		switch r.outcome {
-		case "success":
-			m.Success++
-		case "failure":
-			m.Failure++
-			if r.status == 200 {
-				m.HTTP200Failures++
-			}
-		case "cancelled":
-			m.Cancelled++
-		default:
-			m.Unknown++
-		}
-	})
-	if err != nil {
+	if _, err := opts[0].Options.read(ctx, input, true, parse, nil); err != nil {
 		return err
 	}
+	total, bins := 0, 0
+	for i := range next {
+		for k, n := range requests {
+			m := next[i].bucket(k)
+			m.Others = n - m.count()
+		}
+		if err := next[i].mergeRetained(windows[i], start, future); err != nil {
+			return err
+		}
+		for _, m := range next[i].minutes {
+			total += m.count()
+			bins += len(m.MS)
+			if total > maxWindowRequests || bins > maxWindowBins {
+				return errCRIWindow
+			}
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	copy(windows, next)
+	return nil
+}
+
+func (w *CRIWindow) mergeRetained(previous CRIWindow, start, future time.Time) error {
 	// Merge into the new buckets only. Published buckets stay immutable if a
 	// later validation or the caller's checkpoint transaction fails.
-	for k, old := range w.minutes {
+	for k, old := range previous.minutes {
 		if k < start.Unix() {
 			continue
 		}
@@ -136,25 +208,13 @@ func (w *CRIWindow) Add(ctx context.Context, input io.Reader, opts CRIOptions, e
 			}
 			return errCRIWindow
 		}
-		if m := next[k]; m != nil {
+		if m := w.minutes[k]; m != nil {
 			m.merge(old)
 			m.Others = min(maxWindowRequests, m.Others+old.Others)
 		} else {
-			next[k] = old
+			w.minutes[k] = old
 		}
 	}
-	total, bins := 0, 0
-	for _, m := range next {
-		total += m.count()
-		bins += len(m.MS)
-		if total > maxWindowRequests || bins > maxWindowBins {
-			return errCRIWindow
-		}
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	w.minutes = next
 	return nil
 }
 

@@ -7,12 +7,19 @@ const vm = require("node:vm");
 // Exercise the actual dashboard rendering functions with a text-only DOM.
 class Element {
   children = [];
+  dataset = {};
   append(...items) { this.children.push(...items); }
   replaceChildren(...items) { this.children = items; }
   set textContent(value) { this.replaceChildren(String(value)); }
   get textContent() { return this.children.map(x => x.textContent ?? x).join(" "); }
   addEventListener() {}
   querySelector() { return new Element(); }
+  querySelectorAll(selector) {
+    return this.children.flatMap(child => [
+      ...(child.className === selector.slice(1) ? [child] : []),
+      ...(child.querySelectorAll?.(selector) || [])
+    ]);
+  }
 }
 const elements = new Map();
 function getElementById(id) {
@@ -102,4 +109,85 @@ test("partial triage skips invalid fields and legacy records clear previous note
   assert.doesNotMatch(latest.textContent, /已知|待确认/);
   dashboard.showLatest({stream});
   assert.doesNotMatch(latest.textContent, /只读核查|其他请求|undefined|NaN/);
+});
+
+const multi = {
+  service: "orders-api", id: "event-1", status: "alert",
+  cri_routes: [
+    {route_label: "lookup", status: "incomplete", stream: {...stream, state: "idle", other_requests: 7}},
+    {route_label: "checkout", status: "alert", changed: true, signals: ["接口偏慢"], notify_status: "failed",
+      stream: {...stream, triage: {next_check: "核对交易耗时"}}}
+  ]
+};
+
+test("scoped route states, metrics, notices and triage in latest and history", () => {
+  dashboard.showLatest(multi);
+  dashboard.showDetail(multi);
+  for (const id of ["stream", "detail"]) {
+    const rows = getElementById(id).querySelectorAll(".cri-route");
+    assert.equal(rows.length, 2);
+    const [idle, slow] = rows;
+    assert.match(idle.textContent, /lookup 数据不全.*其他请求 7 条/);
+    assert.doesNotMatch(idle.textContent, /160 ms|接口偏慢|核对交易耗时|%/);
+    assert.match(slow.textContent, /checkout 告警 20 次 · P95 160 ms 通知 发送失败.*接口偏慢.*核对交易耗时/);
+    assert.equal(idle.open, false);
+    assert.equal(slow.open, true);
+  }
+});
+
+test("preserve open aliases on a refresh and remove route rows on legacy input", () => {
+  dashboard.showLatest(multi);
+  const container = getElementById("stream");
+  const rows = container.querySelectorAll(".cri-route");
+  rows[0].open = true;
+  rows[1].open = false;
+  dashboard.showLatest({...multi, cri_routes: multi.cri_routes.slice().reverse()});
+  const [slow, idle] = container.querySelectorAll(".cri-route");
+  assert.equal(idle.open, true);
+  assert.equal(slow.open, false);
+  dashboard.showLatest({stream});
+  assert.equal(container.querySelectorAll(".cri-route").length, 0);
+  assert.doesNotMatch(container.textContent, /checkout|lookup/);
+});
+
+test("history hints prioritize the route that changed, search and status match one route", () => {
+  const routes = [{...multi.cri_routes[1], changed: false}, {route_label: "pay", status: "recovered", changed: true}];
+  assert.equal(dashboard.routeHint(routes), "pay · 已恢复");
+  assert.match(dashboard.routeHint(routes, "check", "alert"), /^checkout · 告警/);
+  getElementById("query").value = "LOOKUP";
+  dashboard.showDetail(multi);
+  assert.equal(getElementById("detail").querySelectorAll(".cri-route")[0].open, true);
+  getElementById("query").value = "";
+  assert.equal(dashboard.matchesEvent(multi, "lookup", "alert"), false);
+  assert.equal(dashboard.matchesEvent(multi, "lookup", "incomplete"), true);
+  assert.equal(dashboard.matchesEvent(multi, "orders-api", "incomplete"), true);
+  assert.equal(dashboard.matchesEvent(multi, "check", "alert"), true);
+});
+
+test("eight routes keep untrusted text literal, missing metrics absent and gap notices shared", () => {
+  const label = "<img src=x onerror=alert(1)>";
+  const routes = Array.from({length: 8}, (_, i) => ({route_label: "r" + i, stream}));
+  routes[0] = {route_label: label, signals: [label]};
+  routes[1].stream = {state: "history_gap", history_gap: true};
+  dashboard.showLatest({cri_routes: routes, notify_status: "sent"});
+  const rows = getElementById("stream").querySelectorAll(".cri-route");
+  assert.equal(rows.length, 8);
+  assert.ok(rows[0].textContent.includes(label));
+  assert.match(rows[0].textContent, /缺少采样/);
+  assert.doesNotMatch(rows[0].textContent, /%|0 ms|undefined|NaN/);
+  assert.match(rows[1].textContent, /历史可能不完整 共享通知 已发送/);
+});
+
+test("narrow screens show all latest route summaries before opening a chart", () => {
+  dashboard.showLatest({stream});
+  dashboard.matchMedia = () => ({matches: true});
+  try {
+    dashboard.showLatest({cri_routes: [multi.cri_routes[0], {...multi.cri_routes[1],
+      stream: {...stream, errors_5xx: 2}}]});
+    const rows = getElementById("stream").querySelectorAll(".cri-route");
+    assert.ok(rows.every(r => !r.open));
+    assert.match(rows[1].children[0].textContent, /5xx 10.00%/);
+  } finally {
+    delete dashboard.matchMedia;
+  }
 });

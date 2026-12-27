@@ -27,6 +27,8 @@ type monitor struct {
 }
 
 type incident struct {
+	CRIRoutes    []incident          `json:"cri_routes,omitempty"`
+	RouteLabel   string              `json:"route_label,omitempty"`
 	Stream       *streamView         `json:"stream,omitempty"`
 	AIThinking   string              `json:"ai_thinking,omitempty"`
 	ID           string              `json:"id"`
@@ -151,6 +153,19 @@ func (m *monitor) evaluateRound(ctx context.Context, at time.Time, samples []sou
 	// submissions of the same signal before the first response is available.
 	m.evaluateMu.Lock()
 	defer m.evaluateMu.Unlock()
+	prior := m.journal.snapshot().Incidents
+	var last incident
+	if len(prior) > 0 {
+		last = prior[0]
+	}
+	e, err := m.transition(ctx, at, samples, missing, stream, last, "")
+	if err != nil {
+		return e, err
+	}
+	return e, m.journal.record(e)
+}
+
+func (m *monitor) transition(ctx context.Context, at time.Time, samples []sourceSample, missing []string, stream *streamView, last incident, label string) (incident, error) {
 	if err := ctx.Err(); err != nil {
 		return incident{}, err
 	}
@@ -158,11 +173,7 @@ func (m *monitor) evaluateRound(ctx context.Context, at time.Time, samples []sou
 	if err != nil {
 		return e, err
 	}
-	prior := m.journal.snapshot().Incidents
-	var last incident
-	if len(prior) > 0 {
-		last = prior[0]
-	}
+	e.RouteLabel = label
 	e.Stream = stream
 	e.applyStreamState(last)
 	if e.Status == "ok" && (last.Status == "alert" || last.Status == "incomplete") {
@@ -196,8 +207,13 @@ func (m *monitor) evaluateRound(ctx context.Context, at time.Time, samples []sou
 	// Traffic on another route cannot close an incident. Record the idle
 	// transition locally without consuming cooldown, budget or a webhook.
 	idle := stream != nil && stream.State == "idle"
-	if active && last.Pending && cooled && !idle {
-		e.Changed = true
+	if active && last.Pending && !idle {
+		if cooled {
+			e.Changed = true
+		} else {
+			// Another route can cause this unchanged child to be persisted.
+			e.Pending = true
+		}
 	}
 	if e.Changed {
 		var id [12]byte
@@ -207,7 +223,7 @@ func (m *monitor) evaluateRound(ctx context.Context, at time.Time, samples []sou
 		e.ID = hex.EncodeToString(id[:])
 		if idle || active && !cooled {
 			e.Pending = !idle
-		} else {
+		} else if label == "" || !e.hasGap() {
 			if e.Status == "alert" && m.cfg.ai && !e.hasGap() {
 				m.rank(ctx, &e)
 			}
@@ -232,12 +248,16 @@ func (m *monitor) evaluateRound(ctx context.Context, at time.Time, samples []sou
 	if ctx.Err() != nil {
 		return e, ctx.Err()
 	}
-	return e, m.journal.record(e)
+	return e, nil
 }
 
 func (e incident) message() string {
 	label := map[string]string{"alert": "异常", "incomplete": "采集不完整", "recovered": "采集完整，当前指标已恢复"}[e.Status]
-	text := fmt.Sprintf("OpsAgent · %s · %s\n%s UTC", e.Service, label, e.At.UTC().Format("2006-01-02 15:04:05"))
+	name := e.Service
+	if e.RouteLabel != "" {
+		name += " · " + e.RouteLabel
+	}
+	text := fmt.Sprintf("OpsAgent · %s · %s\n%s UTC", name, label, e.At.UTC().Format("2006-01-02 15:04:05"))
 	if len(e.Signals) > 0 {
 		text += "\n" + strings.Join(e.Signals, "、")
 	}

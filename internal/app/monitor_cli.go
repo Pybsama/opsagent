@@ -147,7 +147,13 @@ func parseMonitor(ctx context.Context, args []string, out io.Writer) (monitorCon
 		}
 	}
 	if c.cri != "" {
-		if err := c.criOptions(time.Time{}).Validate(); err != nil {
+		if c.stream.follow {
+			for _, opts := range c.batchOptions() {
+				if err := opts.Validate(); err != nil {
+					return c, err
+				}
+			}
+		} else if err := c.criOptions(time.Time{}).Validate(); err != nil {
 			return c, err
 		}
 		c.sources = append(c.sources, "cri")
@@ -216,18 +222,10 @@ func (reg *Registry) monitorCLI(ctx context.Context, args []string, out io.Write
 func (m *monitor) run(ctx context.Context, out io.Writer) error {
 	enc := json.NewEncoder(out)
 	for round := 0; ctx.Err() == nil; round++ {
-		var samples []sourceSample
-		var missing []string
-		var stream *streamView
-		if m.cfg.stream.follow {
-			samples, missing, stream = m.streamRound(ctx, time.Now().UTC().Truncate(time.Minute))
-		} else {
-			samples, missing = m.collect(ctx, round)
-		}
-		if ctx.Err() != nil {
+		e, err := m.checkRound(ctx, round)
+		if ctx.Err() != nil && (err == nil || errors.Is(err, ctx.Err())) {
 			return nil
 		}
-		e, err := m.evaluateRound(ctx, time.Now().UTC(), samples, missing, stream)
 		if err != nil {
 			return err
 		}
@@ -249,4 +247,17 @@ func (m *monitor) run(ctx context.Context, out io.Writer) error {
 		}
 	}
 	return nil
+}
+
+func (m *monitor) checkRound(ctx context.Context, round int) (incident, error) {
+	if !m.cfg.stream.follow {
+		samples, missing := m.collect(ctx, round)
+		return m.evaluate(ctx, time.Now().UTC(), samples, missing)
+	}
+	end := time.Now().UTC().Truncate(time.Minute)
+	if len(m.cfg.stream.routes) > 0 {
+		return m.routeRound(ctx, end)
+	}
+	samples, missing, stream := m.streamRound(ctx, end)
+	return m.evaluateRound(ctx, time.Now().UTC(), samples, missing, stream)
 }

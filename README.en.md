@@ -36,6 +36,8 @@ go run github.com/sky-bai/opsagent/cmd/opsagent@v0.6.0 -case slow
 
 Alternatively, [download v0.6.0](https://github.com/sky-bai/opsagent/releases/tag/v0.6.0), [verify and unpack the archive](RELEASING.md), then run `./opsagent -case slow`. See the [guide for that release](https://github.com/sky-bai/opsagent/blob/v0.6.0/docs/guide.en.md).
 
+**Source preview** · [Monitor 2–8 CRI routes in one pass](docs/cri-follow.md#source-changes-after-v060) with independent alerts and recovery.
+
 **New in v0.6.0** · [Monitor a growing CRI log](docs/cri-follow.md#english) with rolling P95, slow request and 5xx rates, and persistent gap warnings.
 
 **Nginx monitoring** · [Rank slow routes and plot latency over time](docs/monitor.md#english). Use `--api-p95-ms` for persistent latency. [Start a fresh Nginx history file when upgrading](RELEASING.md).

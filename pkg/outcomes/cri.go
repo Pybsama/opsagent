@@ -156,17 +156,30 @@ func ReadCRI(ctx context.Context, r io.Reader, opts CRIOptions) (CRIResult, erro
 	return result, nil
 }
 
+type criRoute struct{ method, route string }
+
+func (r criRoute) matches(opts CRIOptions) bool {
+	return (opts.Method == "" || opts.Method == r.method) && (opts.Route == "" || opts.Route == r.route)
+}
+
 func (opts CRIOptions) parseCRI(line []byte) (record, bool, error) {
+	r, route, err := opts.decodeCRI(line)
+	return r, r.status != 0 && route.matches(opts), err
+}
+
+// Return the validated method and route separately so an automatic window
+// can retain compact records without retaining paths.
+func (opts CRIOptions) decodeCRI(line []byte) (record, criRoute, error) {
 	parts := bytes.SplitN(line, []byte(" "), 4)
 	if len(parts) != 4 || (string(parts[1]) != "stdout" && string(parts[1]) != "stderr") {
-		return record{}, false, errors.New("invalid CRI header or stream")
+		return record{}, criRoute{}, errors.New("invalid CRI header or stream")
 	}
 	switch string(parts[2]) {
 	case "F":
 	case "P":
-		return record{}, false, errors.New("unsupported partial CRI record (P), expected complete F record")
+		return record{}, criRoute{}, errors.New("unsupported partial CRI record (P), expected complete F record")
 	default:
-		return record{}, false, errors.New("unknown CRI tag, expected F")
+		return record{}, criRoute{}, errors.New("unknown CRI tag, expected F")
 	}
 
 	if opts.RequestMessage != "" {
@@ -175,41 +188,40 @@ func (opts CRIOptions) parseCRI(line []byte) (record, bool, error) {
 	obj := object(parts[3])
 	rec, ok := opts.classify(string(parts[0]), obj)
 	if !ok {
-		return record{}, false, errors.New("invalid CRI JSON, time, service, status or business result")
+		return record{}, criRoute{}, errors.New("invalid CRI JSON, time, service, status or business result")
 	}
 	method, _ := obj["method"].(string)
 	route, _ := obj["route"].(string)
 	duration, _ := obj["duration_ms"].(json.Number)
 	ms, err := duration.Int64()
 	if !methodName.MatchString(method) || !validRoute(route) || err != nil || ms < 0 || ms > (24*time.Hour).Milliseconds() {
-		return record{}, false, errors.New("invalid CRI method, route template or duration_ms")
+		return record{}, criRoute{}, errors.New("invalid CRI method, route template or duration_ms")
 	}
 	rec.ms = int32(ms)
 	rec.stderr = string(parts[1]) == "stderr"
-	match := (opts.Method == "" || opts.Method == method) && (opts.Route == "" || opts.Route == route)
-	return rec, match, nil
+	return rec, criRoute{method, route}, nil
 }
 
 // Mixed logs may include plain startup output. Never search it or nested
 // values for a marker. An object-shaped line must decode without ambiguity.
-func (opts CRIOptions) parseRequest(ts string, stderr bool, payload []byte) (record, bool, error) {
+func (opts CRIOptions) parseRequest(ts string, stderr bool, payload []byte) (record, criRoute, error) {
 	at, ok := recordTime(ts)
 	if !ok || !utf8.Valid(payload) {
-		return record{}, false, errors.New("invalid CRI time or encoding")
+		return record{}, criRoute{}, errors.New("invalid CRI time or encoding")
 	}
 	payload = bytes.TrimSpace(payload)
 	if len(payload) == 0 || payload[0] != '{' {
-		return record{}, false, nil
+		return record{}, criRoute{}, nil
 	}
 	obj := object(payload)
 	if obj == nil {
-		return record{}, false, errors.New("invalid CRI application object")
+		return record{}, criRoute{}, errors.New("invalid CRI application object")
 	}
 	if service, present := obj["service"]; present && service != opts.Service {
-		return record{}, false, errors.New("CRI service mismatch")
+		return record{}, criRoute{}, errors.New("CRI service mismatch")
 	}
 	if obj["message"] != opts.RequestMessage {
-		return record{}, false, nil
+		return record{}, criRoute{}, nil
 	}
 
 	method, _ := obj["method"].(string)
@@ -220,8 +232,8 @@ func (opts CRIOptions) parseRequest(ts string, stderr bool, payload []byte) (rec
 	ms, msErr := duration.Int64()
 	if !methodName.MatchString(method) || !strings.HasPrefix(path, "/") ||
 		codeErr != nil || code < 100 || code > 599 || msErr != nil || ms < 0 || ms > (24*time.Hour).Milliseconds() {
-		return record{}, false, errors.New("invalid CRI request method, path, status or duration")
+		return record{}, criRoute{}, errors.New("invalid CRI request method, path, status or duration")
 	}
 	rec := record{at: at, status: int16(code), ms: int32(ms), stderr: stderr, outcome: "unknown"}
-	return rec, method == opts.Method && path == opts.Route, nil
+	return rec, criRoute{method, path}, nil
 }
