@@ -116,6 +116,8 @@ read_orders
 
 ### 检查点与重放
 
+**轮转风险**　`caught_up` 只覆盖当前快照。换文件后不会自动追读旧尾部，停机期间的中间文件也可能跳过。请保留旧文件并核对缺口。参见 [Linux 七组轮转实测](../../docs/resources/log-rotation.md)。
+
 每批解析和标准输出写入成功后，程序重新检查文件，使用同目录临时文件同步后原子替换检查点。输出后、提交前中断可能造成重复，消费者应能处理重放。进程不确认下游是否已持久化。
 
 检查点是 121 字节的私有二进制文件（`0600`）。仅保存版本、设备和 inode、偏移、来源绑定与边界摘要、校验和。绑定包含绝对日志路径、格式、服务、方法、模板和映射文件内容。检查点不保存日志原文或路径明文。每批处理期间会独占检查点父目录的文件锁，并发读取不同来源请各用独立目录。不要共用一个检查点或使用符号链接。检查点本身被删除后程序会当作首次运行。
@@ -140,4 +142,4 @@ Both sources emit a top-level `reader` object even for an empty batch. In the [f
 
 The reader samples `observed_at` in UTC after parsing and before output. When `lag_status` is `ok`, `lag_ms` and `oldest_lag_ms` measure the ages of the newest and oldest matching events in this batch, rounded down to whole milliseconds. Clock skew and historical replays affect both values. Both are null for `no_match` (the fourth read filters out the GET), `empty` (the fifth read) or `future_timestamp`. The incoming `checkpoint_state` is `new`, `resumed` or `reset`. It cannot confirm the current batch's commit.
 
-Use a separate trusted persistent local directory per concurrent consumer. A nonblocking directory lock protects the private 0600 checkpoint. It stores file identity, offset and digests, with no raw logs or plaintext paths. Changing the source path, service, format, filters or mapping requires a fresh checkpoint. Keep it across restarts. Missing logs or invalid checkpoints fail closed. A missing checkpoint starts from zero. Output precedes atomic checkpoint replacement, so interruption can replay a batch. Rotation or detected truncation resets the offset with a gap warning. The old file is not drained. A truncate-and-regrow that preserves the last 256 bytes before the cursor can go unnoticed.
+See the [Linux rotation tests](../../docs/resources/log-rotation.md#english-summary) for unread tails and skipped files during downtime. Use a separate trusted persistent local directory per concurrent consumer. A nonblocking directory lock protects the private 0600 checkpoint. It stores file identity, offset and digests, with no raw logs or plaintext paths. Changing the source path, service, format, filters or mapping requires a fresh checkpoint. Keep it across restarts. Missing logs or invalid checkpoints fail closed. A missing checkpoint starts from zero. Output precedes atomic checkpoint replacement, so interruption can replay a batch. Rotation or detected truncation resets the offset with a gap warning. The old file is not drained. A truncate-and-regrow that preserves the last 256 bytes before the cursor can go unnoticed.

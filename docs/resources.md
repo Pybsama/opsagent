@@ -2,6 +2,14 @@
 
 [复现脚本](../scripts/measure-resources.py) · [Linux 测量工作流](../.github/workflows/resources.yml) · [业务结果演练](../examples/outcomes)
 
+## Linux 日志轮转 · Log rotation under load
+
+[七组结果与复现步骤](resources/log-rotation.md) · [逐批数据与缺失序号](resources/log-rotation.json) · [GitHub Actions](https://github.com/sky-bai/opsagent/actions/runs/52111167019)
+
+持续写入时重命名 6 次，本次 300,000 条中有 78,000 条未进入汇总。停止写入并追平后再重命名的对照组完整。两组均识别到 6 次轮转。切换文件后，即使当前积压为零，也需要单独核对旧文件末尾。
+
+The reader can reach the end of the new file while leaving unread rows behind in older files. Five of seven workloads showed gaps in coverage. No duplicate rows were observed.
+
 ## 自适应日志追平 · Bounded tail catch-up
 
 [同机对比与复现步骤](resources/tail-catchup.md) · [逐批 JSON](resources/tail-catchup.json) · [GitHub Actions](https://github.com/sky-bai/opsagent/actions/runs/52106303610) · [参数说明](../examples/cri#持续读取与自适应追平)
