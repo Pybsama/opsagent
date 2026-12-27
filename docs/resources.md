@@ -2,6 +2,14 @@
 
 [复现脚本](../scripts/measure-resources.py) · [Linux 测量工作流](../.github/workflows/resources.yml) · [业务结果演练](../examples/outcomes)
 
+## Linux 持续写入 · Continuous CRI writes
+
+[压测报告与复现步骤](resources/continuous-write.md) · [逐轮 JSON](resources/continuous-write.json) · [GitHub Actions](https://github.com/sky-bai/opsagent/actions/runs/52095384070)
+
+每档持续写入 60 秒，每条 160 字节。默认每批 1 MiB 在 100 和 1,000 条/秒下能读完每轮快照。在 5,000 条/秒下，停写后 171.01 秒追平，改为 8 MiB 后用时 0.83 秒，峰值 RSS 从 15.64 增至 23.76 MiB。所有进程最终行数一致，复用检查点重启均未重放。
+
+For 5,000 synthetic 160-byte rows/s with a five-second wait between batches, the 1 MiB reader took 171.01 s to catch up after writes stopped. The 8 MiB reader took 0.83 s and peaked at 23.76 MiB RSS. Each rate was sampled once for 60 s. These observations apply to this workload only.
+
 ## 基础测量范围 · Offline baseline
 
 2026-12-26，v0.5.0 开发版，测量[源码 b04ec5b](https://github.com/sky-bai/opsagent/tree/b04ec5bf9aefda04a6e5102d4de2dbf150af79e8)。测量已编译的 OpsAgent 子进程。单次任务含启动、读取、解析和输出，每组预热 1 次后独立运行 5 次，取中位数。监控每组启动 1 个进程，首次立即检查，每轮结束后等 5 秒，第 4 轮输出后发送 SIGINT 并等待退出，共有 3 段等待。
