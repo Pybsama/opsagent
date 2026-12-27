@@ -38,6 +38,7 @@ func tailCLI(ctx context.Context, args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("tail", flag.ContinueOnError)
 	var c tailConfig
 	var mapping outcomeInput
+	bindCRIMessage(fs, &c.opts.RequestMessage)
 	singleString(fs, &c.source, "source", "cri 或 outcomes（必填），每批输出一行 JSON")
 	singleString(fs, &c.cursor.Path, "file", "单服务本地追加日志，首轮从头读取")
 	singleString(fs, &c.cursor.Checkpoint, "checkpoint", "专用私有检查点文件（必填），请使用可信目录")
@@ -51,7 +52,8 @@ func tailCLI(ctx context.Context, args []string, out io.Writer) error {
 	if err := parseLocal(ctx, fs, args, out); err != nil {
 		return err
 	}
-	if c.cursor.Path == "" || c.cursor.Checkpoint == "" || !servicePattern.MatchString(c.opts.Service) ||
+	if c.opts.RequestMessage != "" && (c.source != "cri" || mapping.config != "") ||
+		c.cursor.Path == "" || c.cursor.Checkpoint == "" || !servicePattern.MatchString(c.opts.Service) ||
 		c.source != "cri" && c.source != "outcomes" || c.source != "cri" && hasFlag(fs, "route", "method", apiP95Flag) ||
 		hasFlag(fs, "every") && (c.every < 5*time.Second || c.every > 24*time.Hour) {
 		return errors.New("请检查 tail 的来源、服务、日志、检查点及间隔，详见 tail -h")
@@ -67,7 +69,7 @@ func tailCLI(ctx context.Context, args []string, out io.Writer) error {
 		}
 	}
 	// A different filter or mapping would otherwise skip previously excluded rows.
-	c.cursor.Scope = strings.Join([]string{c.source, c.opts.Service, c.opts.Route, c.opts.Method, mapping.scope}, "\x00")
+	c.cursor.Scope = strings.Join([]string{c.source, c.opts.Service, c.opts.Route, c.opts.Method, mapping.scope}, "\x00") + criMessageScope(c.opts.RequestMessage)
 	for {
 		err := logcursor.Consume(ctx, c.cursor, func(b logcursor.Batch) error { return c.emit(ctx, b, out) })
 		if errors.Is(err, context.Canceled) && ctx.Err() != nil {

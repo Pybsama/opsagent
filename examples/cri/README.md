@@ -18,7 +18,25 @@
 - 只支持 [Kubernetes CRI 日志格式](https://github.com/kubernetes/design-proposals-archive/blob/main/node/kubelet-cri-logging.md)的一个子集。每行由带时区的 RFC3339 时间（最多纳秒）、`stdout` 或 `stderr`、`F` 和一个 JSON 对象组成，用空格分隔。以外层时间为准，统一换算为 UTC。标准错误流本身不代表请求失败。
 - JSON 必填 `service`、`method`（大写）、`route`（预先生成的模板）、`duration_ms`（0 至 86400000 的整数）和 `status`（100 至 599）。可选 `outcome` 或 `result_code`，详见[业务结果](../outcomes)。只取所需字段。不要提供生产原文、具体用户路径、查询参数或凭据。
 - 一个文件只允许一个服务。先验证每行，再精确筛选方法与模板，最后使用左闭右开时间窗。省略 `--end` 时取最后一个匹配时间所在秒的下一秒，默认窗长 30 分钟。固定文件最多 8 MiB，每行内容小于 16 KiB。无匹配记录会报错。CRI 只按显式设置的 P95 绝对阈值判断延迟。
-- 使用 `monitor --live --once --service orders-api --cri-file PATH --window 5m` 可检查最近完整分钟对齐的窗口。需使用时间足够新的固定导出。样例时间固定，请用上面的 `diagnose` 回放。禁止叠加其他日志来源。缺数据或没有可判断业务结果时，监控保留缺失标记，不会仅凭这一窗宣布恢复。
+- 使用 `monitor --live --once --service orders-api --cri-file PATH --window 5m` 可检查最近完整分钟对齐的窗口。需使用时间足够新的固定导出。样例时间固定，请用上面的 `diagnose` 回放。禁止叠加其他日志来源。默认格式缺数据或没有可判断业务结果时，监控保留缺失标记，不会仅凭这一窗宣布恢复。
+
+## 混合应用日志 · Mixed application logs
+
+如果容器同时写启动文本、其他 JSON 事件和请求日志，可用 `--cri-request-message` 指定请求消息名。默认解析方式保持不变。以下命令只读取[虚构的混合文件](mixed.cri)。
+
+```sh
+./opsagent diagnose --source cri --service orders-api --file examples/cri/mixed.cri \
+  --cri-request-message request.done --method POST --route /checkout \
+  --api-p95-ms 2000 --json
+```
+
+6 行中有 2 条匹配，耗时分别为 160 和 2100 毫秒。P95 为 2100 毫秒，触发阈值。另一条 503 属于其他路径。两次匹配都是 HTTP 200，仍有 `unknown=2`、`failure_rate=null`。
+
+- 只使用已获授权、来自单个服务的本地普通文件。`--service` 为操作者指定的服务标签。若 JSON 对象包含 `service`，它必须与标签一致。未声明服务的日志无法自动鉴别来源。
+- 每行仍需完整 CRI 头和外层时间。忽略普通文本以及顶层 `message` 不匹配的事件。去除首尾空白后以 `{` 开头的载荷必须是有效 JSON 对象，重复键、分片、超限或无效编码均报错。不要给 JSON 加文本前缀。消息名为 1 至 128 个 ASCII 字母、数字、下划线、点或连字符，首字符是字母或数字。
+- 对命中消息名的每个对象，先校验大写 `method`、以斜杠开头的 `path`、整数 `status`（100 至 599）与整数 `duration`（毫秒，0 至 86400000）。再按必填的 `--method` 和 `--route` 精确比较。`--route` 使用固定路径，不能带 `:id` 占位符或查询串。程序不解析 URI、不匹配后缀、不转换秒数。
+- 请求体、响应体、标识和业务字段均不参与统计。此模式拒绝 `--outcome-map`，不从 HTTP 状态推断业务成功。请避免在参数中提供含个人信息的路径，诊断输出只含汇总。
+- `monitor --live --cri-file PATH` 和 `tail --source cri` 也接受相同的消息名与两个过滤参数。此模式仅监控 HTTP 与延迟，`recovered` 只表示这些信号解除。无匹配或读取失败时，监控标为缺失。改变模式或消息名后，需另用历史库或检查点。默认模式继续要求可判定的业务结果。
 
 ## 从上次读完的字节继续
 
@@ -59,8 +77,12 @@ read_orders
 
 Build with `go build -o opsagent ./cmd/opsagent` at the repository root. Run the first command above for a fixed window. Three POSTs match, two on stdout and one on stderr. P95 is 2200 ms. One HTTP 200 hides a business failure. The cancellation is excluded, so one of two decidable requests failed.
 
-Only single-service local CRI exports are supported. Each line needs an outer RFC3339 timestamp with zone, `stdout` or `stderr`, the complete tag `F` and a JSON object separated by spaces. Use `service`, uppercase `method`, route template `route`, integer `duration_ms` (0 to 86400000), integer `status` and optionally `outcome` or `result_code`. See [business outcomes](../outcomes#english). Filters match exact templates and methods before the UTC half-open window is applied. Validate every line, even outside the window. A partial CRI tag `P`, invalid JSON, duplicate keys or mixed services fail the entire input. Reassemble fragments upstream. Fixed exports must be at most 8 MiB and lines under 16 KiB. Only an explicit absolute P95 threshold triggers a CRI latency signal.
+Only single-service local CRI exports are supported. In the default mode each line needs an outer RFC3339 timestamp with zone, `stdout` or `stderr`, the complete tag `F` and a JSON object separated by spaces. Use `service`, uppercase `method`, route template `route`, integer `duration_ms` (0 to 86400000), integer `status` and optionally `outcome` or `result_code`. See [business outcomes](../outcomes#english). Filters match exact templates and methods before the UTC half-open window is applied. Validate every line, even outside the window. A partial CRI tag `P`, invalid JSON, duplicate keys or mixed services fail the entire input. Reassemble fragments upstream. Fixed exports must be at most 8 MiB and lines under 16 KiB. Only an explicit absolute P95 threshold triggers a CRI latency signal.
 
-The second example runs `tail` four times on Linux or macOS. Expect 2 rows, null, 2 rows, then 1 row with `gap: "rotated"`. Use `--source outcomes` for business JSONL without CRI filters. Each run reads a single batch unless `--every` is set (5s to 24h). Counts cover complete LF-terminated rows in [start_offset, end_offset). Filtered rows advance the cursor. Empty batches give no evidence of recovery. `more` means data beyond the budget (default 1 MiB, maximum 8 MiB). `partial` leaves an unfinished last line for the next read. A row over budget fails the batch.
+For [mixed application logs](#混合应用日志--mixed-application-logs), opt into `--cri-request-message request.done --method POST --route /checkout`. The example above yields two matches, four filtered lines, P95 of 2100 ms and two unknown business outcomes. Use this mode only for a trusted single-service file. An explicit `service` must match the configured label. Complete CRI frames and valid timestamps are required even for unrelated text. After trimming whitespace, payloads starting with `{` must be valid JSON objects without duplicate keys. Other text is ignored.
+
+Only an exact top-level `message` selects a request. Use an ASCII identifier of 1–128 letters, digits, dots, underscores or hyphens starting with a letter or digit. Every such request needs uppercase `method`, a slash-prefixed `path`, integer HTTP `status` (100–599) and integer `duration` in milliseconds (0–86400000). Filters match the literal path and method. No template expansion or URI parsing occurs. Never pass identifying paths. Body fields and business codes are ignored and `--outcome-map` is rejected. In this mode `monitor` tracks HTTP and latency only. No matches or a read failure still mean missing evidence. Use a fresh history or cursor when switching modes or markers.
+
+The incremental example runs `tail` four times on Linux or macOS. Expect 2 rows, null, 2 rows, then 1 row with `gap: "rotated"`. Use `--source outcomes` for business JSONL without CRI filters. Each run reads a single batch unless `--every` is set (5s to 24h). Counts cover complete LF-terminated rows in [start_offset, end_offset). Filtered rows advance the cursor. Empty batches give no evidence of recovery. `more` means data beyond the budget (default 1 MiB, maximum 8 MiB). `partial` leaves an unfinished last line for the next read. A row over budget fails the batch.
 
 Use a separate trusted persistent local directory per concurrent consumer. A nonblocking directory lock protects the private 0600 checkpoint. It stores file identity, offset and digests, with no raw logs or plaintext paths. Changing the source path, service, format, filters or mapping requires a fresh checkpoint. Keep it across restarts. Missing logs or invalid checkpoints fail closed. A missing checkpoint starts from zero. Output precedes atomic checkpoint replacement, so interruption can replay a batch. Rotation or detected truncation resets the offset with a gap warning. The old file is not drained. A truncate-and-regrow that preserves the last 256 bytes before the cursor can go unnoticed.

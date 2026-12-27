@@ -19,7 +19,7 @@ type monitorConfig struct {
 	thinking                            string
 	aiProvider                          string
 	maxOutput                           int
-	cri, method                         string
+	cri, method, criMessage             string
 	outcomes                            outcomeInput
 	service, history, nginx, app, route string
 	sources                             []string
@@ -34,6 +34,7 @@ func parseMonitor(ctx context.Context, args []string, out io.Writer) (monitorCon
 	fs := flag.NewFlagSet("monitor", flag.ContinueOnError)
 	var c monitorConfig
 	c.outcomes.bind(fs)
+	bindCRIMessage(fs, &c.criMessage)
 	bindAPIP95(fs, &c.apiP95MS)
 	fs.BoolVar(&c.demo, "demo", false, "只用内置演练数据，禁止外发")
 	live := fs.Bool("live", false, "允许读取已授权的实例或固定日志导出")
@@ -77,6 +78,9 @@ func parseMonitor(ctx context.Context, args []string, out io.Writer) (monitorCon
 		c.window < time.Minute || c.window > 24*time.Hour || c.window%time.Minute != 0 ||
 		(hasFlag(fs, "dashboard") && (c.port < 1 || c.port > 65535 || c.once)) || hasFlag(fs, "history") && c.history == "" ||
 		c.maxOutput == 0 || !c.validRankConfig() || (!c.ai && hasFlag(fs, "ai-budget", "ai-provider", "ai-max-output-tokens")) {
+		return c, usage
+	}
+	if c.criMessage != "" && (c.cri == "" || c.outcomes.config != "") {
 		return c, usage
 	}
 	if c.demo {

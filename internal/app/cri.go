@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"io"
 	"strings"
@@ -11,6 +12,18 @@ import (
 
 	"github.com/sky-bai/opsagent/pkg/outcomes"
 )
+
+func bindCRIMessage(fs *flag.FlagSet, dst *string) {
+	singleString(fs, dst, "cri-request-message", "仅 CRI 混合日志，精确匹配顶层 message，需指定 --method 和字面路径 --route，duration 单位为毫秒")
+}
+
+// Keep existing history and checkpoint bindings unchanged for the default schema.
+func criMessageScope(message string) string {
+	if message == "" {
+		return ""
+	}
+	return "\x00request-ms=" + message
+}
 
 type criReport struct {
 	outcomes.CRIResult
@@ -68,9 +81,9 @@ func diagnoseCRI(ctx context.Context, path string, opts outcomes.CRIOptions, thr
 }
 
 func (c monitorConfig) criOptions(end time.Time) outcomes.CRIOptions {
-	return outcomes.CRIOptions{Options: outcomes.Options{Service: c.service, End: end, Duration: c.window, Mapping: c.outcomes.mapping}, Route: c.route, Method: c.method}
+	return outcomes.CRIOptions{Options: outcomes.Options{Service: c.service, End: end, Duration: c.window, Mapping: c.outcomes.mapping}, Route: c.route, Method: c.method, RequestMessage: c.criMessage}
 }
 
 func (c monitorConfig) criScope() string {
-	return fmt.Sprintf("/cri=%x", sha256.Sum256([]byte(c.method+"\x00"+c.route+"\x00"+c.window.String())))
+	return fmt.Sprintf("/cri=%x", sha256.Sum256([]byte(c.method+"\x00"+c.route+"\x00"+c.window.String()+criMessageScope(c.criMessage))))
 }
