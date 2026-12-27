@@ -2,7 +2,7 @@
 
 [复现脚本](../scripts/measure-resources.py) · [Linux 测量工作流](../.github/workflows/resources.yml) · [业务结果演练](../examples/outcomes)
 
-## 测量范围
+## 基础测量范围 · Offline baseline
 
 2026-12-26，v0.5.0 开发版，测量[源码 b04ec5b](https://github.com/sky-bai/opsagent/tree/b04ec5bf9aefda04a6e5102d4de2dbf150af79e8)。测量已编译的 OpsAgent 子进程。单次任务含启动、读取、解析和输出，每组预热 1 次后独立运行 5 次，取中位数。监控每组启动 1 个进程，首次立即检查，每轮结束后等 5 秒，第 4 轮输出后发送 SIGINT 并等待退出，共有 3 段等待。
 
@@ -75,6 +75,26 @@ CGO_ENABLED=0 GOMAXPROCS=2 go test -mod=readonly ./internal/app -run '^$'   -ben
 
 These medians describe local processing with mock replies. Allocation volume differs from resident memory. The benchmark excludes network latency, inference and collection.
 
+## 重复告警与云端用量 · Repeated alerts
+
+2026-12-27 在 Apple M1、macOS 15.1 上，用 Go 1.27.5 构建[源码 29b15d9](https://github.com/sky-bai/opsagent/tree/29b15d9810d8635fa3c9334445e42d104606ab16)。两个独立进程并行运行，各检查 14 轮。每轮均为 `alert`，只有第一轮 `changed=true`。[逐轮数据](resources/monitor-repeat.json)包含每次输出时的累计用量，**不要跨轮相加**。
+
+| 模式 | 首次输出 | 运行时长 | CPU 总时间 | 平均单核占用 | 峰值 RSS | 请求次数 | 总 Token |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 仅规则 | 0.036 s | 65.422 s | 33.217 ms | 0.0508% | 11.984 MiB | 0 | 0 |
+| Ollama Cloud Max | 3.282 s | 68.325 s | 46.120 ms | 0.0675% | 15.719 MiB | 1 | 675 |
+
+云端组调用 `deepseek-v4.1-flash:1214`，首轮选中消费失败方向，输入 307、输出 368 Token。后 13 轮均为 `skipped`，没有出现 `budget`，未知用量请求数为零。首末输出间隔 65.031 秒，跨过一分钟冷却期后，相同告警仍未追加请求。进程另设一次请求上限。重启、更多实例或新的告警变化都会影响用量，详见[触发条件和预算](monitor-ai.md)。
+
+### 测量方法 · Method
+
+- 两组各使用独立的虚构 JSONL 文件。每条事件的 `time` 为启动前约 100 秒的 UTC 时间，`service` 为 `orders-api`，依次写入 20 条 `consumer_error`、1 条 `pool_timeout`、1 条 `upstream_error`，事件类型字段为 `event`。运行中不追加数据，未设置通知或磁盘历史。
+- 共用参数为 `monitor --live --service orders-api --app-log "$file" --window 5m --every 5s --cooldown 1m`。云端组增加 `--ai --ai-provider ollama-cloud --ai-thinking max --ai-budget 1 --ai-max-output-tokens 4096`。云端调用可能产生费用。下方基础测量脚本不会执行这一组。
+- 从启动前计时，读取第 14 条输出后发送 SIGINT，等待正常退出。用 `wait4` 统计子进程用户态和内核态 CPU 时间之和、峰值常驻内存。单核占用为 CPU 时间除以包含等待的运行时长。逐轮 RSS 由 `ps` 在收到输出后采样，可能低于峰值。首次输出包含启动、读取和云端组的网络往返。
+- 每种模式仅测一次。短时小文件测试无法预测持续写入时的资源上限、生产告警率或月度费用。
+
+One cloud request used 307 input and 368 output tokens. All 13 subsequent checks skipped ranking, including the check after the one-minute cooldown. The process also had a one-request cap. Read the final cumulative counters once. These two short runs used fixed synthetic files. The offline script below makes no cloud calls.
+
 ## 复现 · Reproduce
 
 在源码根目录使用 Go 和 Python 3.8+，脚本支持 macOS 与 Linux，Linux 需要安装 GNU time（`/usr/bin/time`）。首次获取构建依赖可能需要网络。请用预先构建的程序，以免把 Go 编译器开销算入诊断。
@@ -88,4 +108,4 @@ python3 scripts/measure-resources.py "$PWD/bin/opsagent"
 
 也可在 GitHub Actions 手动运行 **Runtime resource sample**。工作流在临时 Linux 运行器上构建程序，将版本、文件大小和 JSON 结果写入本次运行摘要。仅修改测量脚本或对应工作流的 PR 会自动触发这项额外检查。
 
-The tables show a short synthetic sample, with no application servers, models, notifications, dashboard or on-disk history. The three one-shot rows show median wall time, median user plus system CPU time and median peak resident memory (MiB) with its range, after one warm-up and five measured runs. The monitor rows show four rounds in one process, three five-second waits, total CPU time, average utilization of one core including waits and peak RSS. Each fixed-window monitor round rereads the same 10,000 records. Exclude build time and the Python driver. Recheck with representative traffic before sizing a deployment.
+The macOS and Linux baseline tables show a short synthetic sample, with no application servers, models, notifications, dashboard or on-disk history. The three one-shot rows show median wall time, median user plus system CPU time and median peak resident memory (MiB) with its range, after one warm-up and five measured runs. The monitor rows show four rounds in one process, three five-second waits, total CPU time, average utilization of one core including waits and peak RSS. Each fixed-window monitor round rereads the same 10,000 records. Exclude build time and the Python driver. Recheck with representative traffic before sizing a deployment.
