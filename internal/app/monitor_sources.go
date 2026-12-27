@@ -12,6 +12,13 @@ import (
 	"github.com/sky-bai/opsagent/pkg/nginxlog"
 )
 
+// Route templates stay local, separate from the metrics used for model ranking.
+type routeRanking struct {
+	Minimum int                   `json:"min_requests"`
+	Limit   int                   `json:"limit"`
+	Rows    []nginxlog.RouteStats `json:"rows"`
+}
+
 // At most one reader per named source. Preserve configured order regardless of
 // network latency. Only the log readers share an interval. Keep cloud timestamps.
 func (m *monitor) collect(ctx context.Context, round int) ([]sourceSample, []string) {
@@ -51,11 +58,22 @@ func (m *monitor) readSource(ctx context.Context, source string, end time.Time) 
 	opts := nginxlog.Options{Service: c.service, Format: "auto", Duration: c.window, End: end, Route: c.route}
 	switch source {
 	case "api":
-		a, err := readExport(c.nginx, func(r io.Reader) (nginxlog.Result, error) { return nginxlog.Read(ctx, r, opts) })
+		var rows []nginxlog.RouteStats
+		a, err := readExport(c.nginx, func(r io.Reader) (nginxlog.Result, error) {
+			if c.ranking == nil {
+				return nginxlog.Read(ctx, r, opts)
+			}
+			result, ranked, err := c.ranking.Read(ctx, r, opts)
+			rows = ranked
+			return result, err
+		})
 		if err != nil {
 			return s, err
 		}
 		s.Metrics = a.Signals()["api"]
+		if c.ranking != nil {
+			s.Ranking = &routeRanking{Minimum: c.rankMin, Limit: c.rankLimit, Rows: rows}
+		}
 	case "cri":
 		a, err := criExport(ctx, c.cri, c.criOptions(end), c.apiP95MS)
 		if err != nil {

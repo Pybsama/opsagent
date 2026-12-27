@@ -24,6 +24,20 @@ go build -o ./opsagent ./cmd/opsagent
 
 ![虚构订单服务的告警、规则建议与证据](assets/monitor.png)
 
+## 慢接口排行（源码版）
+
+在 Nginx 监控中用 `--rank-routes` 指定非敏感路由模板。展开“最近检查”或选择历史事件，在 API 采样证据下查看当前窗口的请求数、P50、P95 和 P99（毫秒）。排行按 P95 从高到低排列，并列时按模板字典序排列。每条请求只计入第一个匹配的模板，请把具体路径放在通配模板前面。
+
+```sh
+./opsagent monitor --live --service orders-api --nginx-file access.jsonl \
+  --window 5m --rank-routes '/orders/latest,/orders/:id,/returns/:id' \
+  --rank-min-requests 20 --rank-limit 10 --dashboard 8787
+```
+
+每轮使用同一个固定导出和同一个时间窗。默认单条路由至少有 20 次请求才参与排行，最多显示 10 行（可设为 1 至 20）。没有路由达到门槛时显示空状态。模板用英文逗号分隔，最多 32 个，每个不超过 128 字节。不要填写真实标识符、完整 URL 或查询串。不能同时使用单路由过滤器 `--route`。
+
+服务汇总仍包含未上榜和未匹配的请求。排行仅随本地 API 样本输出和保存，不参与告警判断、通知或模型排序。未启用时沿用原有输出。用仓库内的虚构数据验证可执行 `go test -count=1 -run RouteRanking ./pkg/nginxlog ./internal/app`。
+
 ## 切换到授权测试环境
 
 使用可信主机上的原生程序，在私有目录中运行，给每个服务和环境使用独立的进程及历史库。按需选取下列输入。`--live` 允许采集。模型和群通知各自需要额外的显式开关。
@@ -75,6 +89,8 @@ go build -o ./opsagent ./cmd/opsagent
 控制台默认关闭，启用时只监听 `127.0.0.1`，只提供静态资源和只读的 `GET /api/incidents`。未提供多用户登录，能访问回环端口的本机进程可读到聚合指标。只在可信、单用户环境运行。
 
 ## English
+
+For the [slow route ranking](#慢接口排行源码版), build from source and pass `--rank-routes '/orders/:id,/returns/:id'` with `--nginx-file`. Use only non-sensitive templates. The first matching template wins. Expand the latest check or open a saved event to compare current-window counts and P50/P95/P99 in milliseconds. Rows sort by descending P95, then by template. Defaults are `--rank-min-requests 20` and `--rank-limit 10` (maximum 20). This local view leaves service totals and alerts unchanged. Omit `--route` when ranking multiple routes.
 
 Run the [four-round local demo](#先看一个完整周期) from a native archive or a source checkout. Open [the local dashboard](http://127.0.0.1:8787/). The demo creates one alert, suppresses a duplicate, records a missing source and then recovers. It never sends data. After stopping the monitor, use `./opsagent dashboard --history demo.db` to browse the latest 100 recorded transitions. The UI is in Chinese, with UTC times and a read-only JSON endpoint at `/api/incidents`.
 
