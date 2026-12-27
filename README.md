@@ -15,7 +15,7 @@
 
 <p align="center">
   <a href="https://github.com/sky-bai/opsagent/actions/workflows/ci.yml"><img src="https://github.com/sky-bai/opsagent/actions/workflows/ci.yml/badge.svg?branch=main" alt="持续集成"></a>
-  <a href="https://github.com/sky-bai/opsagent/releases/tag/v0.5.0"><img src="https://img.shields.io/badge/release-v0.5.0-17615b" alt="发布版 v0.5.0"></a>
+  <a href="https://github.com/sky-bai/opsagent/releases/tag/v0.6.0"><img src="https://img.shields.io/badge/release-v0.6.0-17615b" alt="发布版 v0.6.0"></a>
   <a href="go.mod"><img src="https://img.shields.io/badge/Go-1.22%2B-116785" alt="Go 1.22 或更高版本"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-475569" alt="Apache 2.0"></a>
 </p>
@@ -31,16 +31,16 @@
 安装 Go 1.22 或更高版本后，从任意目录运行。Go 会从模块源获取公开版本及依赖。排查使用内置快照和离线规则。
 
 ```sh
-go run github.com/sky-bai/opsagent/cmd/opsagent@v0.5.0 -case slow
+go run github.com/sky-bai/opsagent/cmd/opsagent@v0.6.0 -case slow
 ```
 
-也可[下载 v0.5.0](https://github.com/sky-bai/opsagent/releases/tag/v0.5.0)，按照[安装说明](RELEASING.md)校验并解压，再运行 `./opsagent -case slow`。下载版请看[对应版本手册](https://github.com/sky-bai/opsagent/blob/v0.5.0/docs/guide.md)。
+也可[下载 v0.6.0](https://github.com/sky-bai/opsagent/releases/tag/v0.6.0)，按照[安装说明](RELEASING.md)校验并解压，再运行 `./opsagent -case slow`。下载版请看[对应版本手册](https://github.com/sky-bai/opsagent/blob/v0.6.0/docs/guide.md)。
 
-**源码预览**　[用持续追加的容器日志监控一个接口](docs/cri-follow.md)，查看跨批次 P95、慢请求占比、5xx 和日志缺口。
+**v0.6.0 新增**　[用持续追加的容器日志监控一个接口](docs/cri-follow.md)，查看跨批次 P95、慢请求占比、5xx 和日志缺口。
 
-**v0.5.0 新增**　[按 P95 查看慢接口排行和耗时趋势](docs/monitor.md#接口耗时趋势)，用 `--api-p95-ms` 识别持续偏慢。升级 Nginx 监控时请[新建历史库](docs/monitor.md#nginx-监控历史兼容性)。
+**Nginx 监控**　[按 P95 查看慢接口排行和耗时趋势](docs/monitor.md#接口耗时趋势)，用 `--api-p95-ms` 识别持续偏慢。升级 Nginx 监控时请[新建历史库](docs/monitor.md#nginx-监控历史兼容性)。
 
-**联合排查**　[用 v0.5.0 复现一次接口变慢](examples/incident)，对比 Nginx 访问日志，脱敏并关联应用事件、Linux 采样和数据库快照。原生安装包自带示例，离线即可运行。
+**联合排查**　[用 v0.6.0 复现一次接口变慢](examples/incident)，对比 Nginx 访问日志，脱敏并关联应用事件、Linux 采样和数据库快照。原生安装包自带示例，离线即可运行。
 
 **排障案例 001**　[标签打印成功了，接口为什么还多等了 650 毫秒？](examples/incidents/device-command-polling) 在源码仓库里回放虚构请求，用调用链和任务时间线验证轮询延迟。
 
@@ -70,7 +70,7 @@ go run github.com/sky-bai/opsagent/cmd/opsagent@v0.5.0 -case slow
 
 ### 从源码运行
 
-[v0.5.0](CHANGELOG.md#v050) 的命令行程序包含 `drill`、`replan` 和 `team`。[独立 MCP 示例](examples/mcp-stdio)需使用 Go 1.25+ 单独构建。用同一份虚构告警比较两种计划。
+[v0.6.0](CHANGELOG.md#v060) 的命令行程序包含 `drill`、`replan` 和 `team`。[独立 MCP 示例](examples/mcp-stdio)需使用 Go 1.25+ 单独构建。用同一份虚构告警比较两种计划。
 
 ```sh
 git clone https://github.com/sky-bai/opsagent.git
@@ -91,7 +91,7 @@ go run ./cmd/opsagent replan
 
 ## Go SDK
 
-外部模块使用 `go get github.com/sky-bai/opsagent/pkg/sdk@v0.5.0`。将一份快照的原始 JSON 字节传入 `sdk.New().DiagnoseJSON(ctx, raw)`，检查错误后再读取 `report.Missing` 和 `report.Findings`。[完整示例](examples/sdk-client/main.go) · [自定义数据源](docs/guide.md#接入自定义数据源)
+外部模块使用 `go get github.com/sky-bai/opsagent/pkg/sdk@v0.6.0`。将一份快照的原始 JSON 字节传入 `sdk.New().DiagnoseJSON(ctx, raw)`，检查错误后再读取 `report.Missing` 和 `report.Findings`。[完整示例](examples/sdk-client/main.go) · [自定义数据源](docs/guide.md#接入自定义数据源)
 
 | 排查方向 | 可运行的示例 |
 | --- | --- |
