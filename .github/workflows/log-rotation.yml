@@ -8,6 +8,8 @@ on:
       - '.github/workflows/log-rotation.yml'
       - 'scripts/log_rotation.py'
       - 'scripts/test_log_rotation.py'
+      - 'internal/logcursor/**'
+      - 'internal/app/tail*.go'
 
 permissions:
   contents: read
@@ -41,22 +43,39 @@ jobs:
           go mod download
           go mod verify
           go build -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w' -o "$RUNNER_TEMP/opsagent" ./cmd/opsagent
-      - name: Measure rotation and checkpoint recovery
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: 7ef53963714b9a435f1c551e657c5ba543f93144
+          path: baseline
+      - name: Build the last pre-recovery reader
+        working-directory: baseline
         run: |
-          python3 -B scripts/log_rotation.py "$RUNNER_TEMP/opsagent" "$SCENARIO" > "$RUNNER_TEMP/rotation.json"
-          jq -ec --arg sha "$(git rev-parse HEAD)" --arg go "$(go version)" \
+          go mod download
+          go mod verify
+          go build -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w' -o "$RUNNER_TEMP/before" ./cmd/opsagent
+      - name: Compare both readers on one rotating file
+        run: |
+          status=0
+          python3 -B scripts/log_rotation.py "$RUNNER_TEMP/opsagent" "$SCENARIO" \
+            --baseline "$RUNNER_TEMP/before" > "$RUNNER_TEMP/rotation.json" || status=$?
+          jq -ec --arg baseline_sha "$(git -C baseline rev-parse HEAD)" \
+            --arg sha "$(git rev-parse HEAD)" --arg go "$(go version)" \
             --arg python "$(python3 --version)" --arg kernel "$(uname -sr)" \
             --argjson cpus "$(nproc)" --arg image "$ImageVersion" \
-            '. + {sha: $sha, go: $go, python: $python, kernel: $kernel, cpus: $cpus, image: $image}' \
+            '. + {sha: $sha, baseline_sha: $baseline_sha, go: $go, python: $python, kernel: $kernel, cpus: $cpus, image: $image}' \
             "$RUNNER_TEMP/rotation.json" > "$RUNNER_TEMP/result.json"
           echo "ROTATION_RESULT $(cat "$RUNNER_TEMP/result.json")"
-          missing=$(jq -r '.missing' "$RUNNER_TEMP/result.json")
-          if (( missing > 0 )); then
-            echo "::warning::$SCENARIO skipped $missing rows across rotation boundaries"
-          fi
+          for variant in baseline current; do
+            missing=$(jq -r --arg variant "$variant" '.[$variant].missing' "$RUNNER_TEMP/result.json")
+            if (( missing > 0 )); then
+              echo "::warning::$SCENARIO $variant skipped $missing rows across rotation boundaries"
+            fi
+          done
           {
             echo "### CRI rotation · $SCENARIO"
             echo '```json'
-            jq 'del(.batches)' "$RUNNER_TEMP/result.json"
+            jq 'del(.baseline.batches, .current.batches)' "$RUNNER_TEMP/result.json"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
