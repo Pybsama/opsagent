@@ -38,6 +38,22 @@ go build -o ./opsagent ./cmd/opsagent
 
 服务汇总仍包含未上榜和未匹配的请求。排行仅随本地 API 样本输出和保存，不参与告警判断、通知或模型排序。未启用时沿用原有输出。用仓库内的虚构数据验证可执行 `go test -count=1 -run RouteRanking ./pkg/nginxlog ./internal/app`。
 
+### 接口耗时趋势
+
+在仓库根目录用虚构数据试用，无需日志文件或外部服务。
+
+```sh
+go run ./cmd/opsagent monitor --demo --every 5s --dashboard 8787
+```
+
+打开[本机控制台](http://127.0.0.1:8787/)，选择 `/orders/:id`。第一轮 P95 为 3200 ms，第二轮该路由没有采样，第三轮只有 4 次请求，第四轮 P95 回落到 130 ms。按 Tab 移到“查看各窗数值”，按 Enter 展开，再按 Tab 进入表格，用方向键滚动。焦点在趋势区内时暂停自动刷新。
+
+实际监控沿用上面的 `--rank-routes` 配置。横轴为窗口结束时间（UTC），纵轴为 P50、P95 和 P99（毫秒）。实心点表示达到该窗的最小请求数，不能据此判断接口健康。空心点表示样本量低于门槛。虚线和表中的“—”表示缺失，采集失败时改列检查时间。真实的 0 ms 仍显示为 0。
+
+趋势来自最近 100 条状态变更及最近检查，同一窗口仅展示最新读数。未记录的心跳无法回放，窗口不连续时不连线。第二轮这类重复状态只在最近检查中短暂可见。改变模板顺序或窗口长度时请另用历史库。
+
+本地样本的 `route_ranking.rows` 仍受排行门槛和行数限制。可选的 `unranked` 保存其余有请求的配置模板及汇总值，两组合计最多 32 个模板。旧记录中未上榜的路由按缺失处理。
+
 ## 切换到授权测试环境
 
 使用可信主机上的原生程序，在私有目录中运行，给每个服务和环境使用独立的进程及历史库。按需选取下列输入。`--live` 允许采集。模型和群通知各自需要额外的显式开关。
@@ -95,6 +111,11 @@ go build -o ./opsagent ./cmd/opsagent
 控制台默认关闭，启用时只监听 `127.0.0.1`，只提供静态资源和只读的 `GET /api/incidents`。未提供多用户登录，能访问回环端口的本机进程可读到聚合指标。只在可信、单用户环境运行。
 
 ## English
+
+To replay the [latency trend](#接口耗时趋势), run `go run ./cmd/opsagent monitor --demo --every 5s --dashboard 8787`.
+Select a configured template and expand the values with Tab and Enter. The plot shows P50/P95/P99 in ms by window end (UTC). Hollow points flag small samples. Gaps have no value. A failed collection uses the check time. The view combines stored transitions with the latest check, keeping the newest reading per window. Normal heartbeats are not persisted.
+
+With `--rank-routes`, the optional local `route_ranking.unranked` array keeps observations below the sample threshold or outside the top rows. Older records without those observations show gaps. Use a separate history when changing template order or window length.
 
 For the [slow route ranking](#慢接口排行源码版), build from source and pass `--rank-routes '/orders/:id,/returns/:id'` with `--nginx-file`. Use only non-sensitive templates. The first matching template wins. Expand the latest check or open a saved event to compare current-window counts and P50/P95/P99 in milliseconds. Rows sort by descending P95, then by template. Defaults are `--rank-min-requests 20` and `--rank-limit 10` (maximum 20). This local view leaves service totals and alerts unchanged. Omit `--route` when ranking multiple routes.
 

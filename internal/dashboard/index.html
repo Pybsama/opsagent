@@ -27,6 +27,30 @@
       <summary></summary>
       <div id="evidence"></div>
     </details>
+    <section id="trend" aria-labelledby="trend-title" hidden>
+      <div class="line">
+        <h2 id="trend-title">接口耗时趋势</h2>
+        <label>路由 <select id="trend-route"></select></label>
+      </div>
+      <p id="trend-empty" class="muted">暂无路由采样。</p>
+      <div id="trend-data" hidden>
+        <p class="meta">状态变更与最近检查 · 窗末时间（UTC）· 耗时（ms）</p>
+        <div class="meta">
+          <strong class="p50">P50</strong><strong class="p95">P95</strong><strong class="p99">P99</strong>
+          <span>○ 低样本</span><span>┆ 缺失</span>
+        </div>
+        <div id="plot" aria-hidden="true"></div>
+        <details>
+          <summary class="toggle">查看各窗数值</summary>
+          <div class="trend-table" tabindex="0" role="region" aria-label="各窗耗时，按时间从新到旧">
+            <table aria-label="接口耗时（毫秒）">
+              <thead><tr><th>时间（UTC）</th><th>请求数</th><th>P50</th><th>P95</th><th>P99</th><th>样本</th></tr></thead>
+              <tbody id="trend-rows"></tbody>
+            </table>
+          </div>
+        </details>
+      </div>
+    </section>
     <div class="workspace" hidden>
       <section class="history" aria-labelledby="heading">
         <div class="line">

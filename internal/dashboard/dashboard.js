@@ -65,6 +65,104 @@ function instant(raw) {
   return time;
 }
 
+const routeSelect = byID("trend-route");
+const percentiles = ["p50", "p95", "p99"];
+let trendWindows = [];
+
+function showTrend(data) {
+  // The latest check can also be the newest transition. A repeated read of
+  // the same export window replaces the older measurement for that window.
+  const records = data.latest ? [data.latest, ...data.incidents] : data.incidents;
+  const seen = new Set();
+  const routes = new Set();
+  trendWindows = [];
+  let enabled = false;
+  for (const record of records) {
+    const api = record.samples?.find(s => s.source === "api");
+    const rank = api?.route_ranking;
+    if (!api && !record.missing?.includes("api")) continue;
+    if (rank) enabled = true;
+    const end = api?.end || record.at;
+    const at = Date.parse(end);
+    if (!Number.isFinite(at) || seen.has(at)) continue;
+    seen.add(at);
+    const rows = [...(rank?.rows || []), ...(rank?.unranked || [])];
+    for (const row of rows) routes.add(row.template);
+    trendWindows.push({end, at, span: at - Date.parse(api?.start), rows, minimum: rank?.min_requests});
+  }
+  trendWindows.sort((a, b) => a.at - b.at);
+  byID("trend").hidden = !enabled;
+  const selected = routeSelect.value;
+  routeSelect.replaceChildren(...[...routes].sort().map(name => new Option(name, name)));
+  if (routes.has(selected)) routeSelect.value = selected;
+  routeSelect.parentElement.hidden = !routes.size;
+  byID("trend-empty").hidden = routes.size > 0;
+  byID("trend-data").hidden = !routes.size;
+  if (routes.size) drawTrend();
+}
+
+function drawTrend() {
+  const points = trendWindows.map(w => {
+    const row = w.rows.find(r => r.template === routeSelect.value);
+    const values = percentiles.map(key => row?.[key + "_ms"]);
+    const valid = row?.requests > 0 && values.every(v => Number.isFinite(v) && v >= 0);
+    return {...w, values: valid ? values : null, requests: row?.requests, low: valid && row.requests < w.minimum};
+  });
+  const body = byID("trend-rows");
+  const headers = body.parentElement.tHead.rows[0].cells;
+  body.replaceChildren();
+  for (const p of points) {
+    const tr = body.insertRow(0);
+    const th = node("th");
+    th.scope = "row";
+    th.append(instant(p.end));
+    if (!p.span) th.append("（检查时间）");
+    tr.append(th, node("td", p.requests ?? "—"));
+    for (const value of p.values || ["—", "—", "—"]) tr.append(node("td", value));
+    tr.append(node("td", !p.values ? "缺失" : p.low ? "低样本" : "达门槛", p.low || !p.values ? "incomplete" : ""));
+    for (const cell of tr.cells) cell.dataset.label = headers[cell.cellIndex].textContent;
+  }
+  plotLatency(points);
+}
+
+function plotLatency(points) {
+  const plot = byID("plot");
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  function mark(tag, attrs, cls) {
+    const el = document.createElementNS(svg.namespaceURI, tag);
+    for (const [key, value] of Object.entries(attrs)) el.setAttribute(key, value);
+    el.setAttribute("class", cls);
+    svg.append(el);
+  }
+  const first = points[0], last = points.at(-1);
+  const max = Math.max(1, ...points.flatMap(p => p.values || []));
+  const x = p => (first === last ? 50 : 2 + 96 * (p.at - first.at) / (last.at - first.at)) + "%";
+  const y = v => 128 - 116 * v / max;
+  for (const v of [max, 0]) mark("line", {x1: 0, x2: "100%", y1: y(v), y2: y(v)}, "grid");
+  for (const [i, p] of points.entries()) {
+    if (!p.values) {
+      mark("line", {x1: x(p), x2: x(p), y1: 8, y2: 132}, "gap");
+      continue;
+    }
+    const prev = points[i - 1];
+    percentiles.forEach((key, j) => {
+      const cy = y(p.values[j]);
+      if (prev?.values && !p.low && !prev.low && prev.span === p.span && p.at - prev.at <= p.span) {
+        mark("line", {x1: x(prev), y1: y(prev.values[j]), x2: x(p), y2: cy}, key);
+      }
+      mark("circle", {cx: x(p), cy, r: 5 - j}, key + (p.low ? " low" : ""));
+    });
+  }
+  const scale = node("div", null, "scale");
+  scale.append(node("span", max), node("span", 0));
+  const range = node("div", null, "line");
+  range.append(instant(first.end));
+  if (first !== last) range.append(instant(last.end));
+  plot.replaceChildren(scale, svg, range);
+}
+
+routeSelect.addEventListener("change", drawTrend);
+
 function showLatest(latest) {
   const bar = byID("latest");
   const summary = bar.querySelector("summary");
@@ -274,6 +372,7 @@ async function load(background = false) {
       !row || typeof row.service !== "string" || typeof row.id !== "string"
     )) throw new Error();
     byID("demo").hidden = !data.demo;
+    showTrend(data);
     if (background && data.incidents[0]?.id === historyRows[0]?.id) {
       showLatest(data.latest);
       updated.textContent = "刷新于 " + new Date().toISOString().slice(11, 19) + " UTC";
@@ -309,6 +408,6 @@ reset.addEventListener("click", () => {
 });
 refresh.addEventListener("click", () => load());
 setInterval(() => {
-  if (!document.hidden && !events.contains(document.activeElement)) load(true);
+  if (!document.hidden && !events.contains(document.activeElement) && !byID("trend").contains(document.activeElement)) load(true);
 }, 5000);
 load();

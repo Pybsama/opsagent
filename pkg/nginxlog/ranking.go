@@ -46,8 +46,15 @@ func NewRouteRanking(templates []string, minimum, limit int) (*RouteRanking, err
 // window in one pass. The caller supplies an explicit end and no route filter.
 // Unmatched requests still contribute to the service-wide report.
 func (ranking *RouteRanking) Read(ctx context.Context, r io.Reader, opts Options) (Result, []RouteStats, error) {
+	result, rows, _, err := ranking.ReadWithUnranked(ctx, r, opts)
+	return result, rows, err
+}
+
+// ReadWithUnranked also returns observed routes outside the top rows, including
+// small samples. An absent template has no measurements in the current window.
+func (ranking *RouteRanking) ReadWithUnranked(ctx context.Context, r io.Reader, opts Options) (Result, []RouteStats, []RouteStats, error) {
 	if opts.End.IsZero() || opts.Route != "" || len(ranking.filters) == 0 {
-		return Result{}, nil, errors.New("nginx: ranking requires configured templates, a fixed end and no route filter")
+		return Result{}, nil, nil, errors.New("nginx: ranking requires configured templates, a fixed end and no route filter")
 	}
 	start := opts.End.Add(-opts.Duration)
 	buckets := make([]bucket, len(ranking.filters))
@@ -64,16 +71,22 @@ func (ranking *RouteRanking) Read(ctx context.Context, r io.Reader, opts Options
 		}
 	})
 	if err != nil {
-		return Result{}, nil, err
+		return Result{}, nil, nil, err
 	}
 	rows := make([]RouteStats, 0, len(buckets))
+	var unranked []RouteStats
 	for i, b := range buckets {
-		if len(b.values) < ranking.minimum {
+		if len(b.values) == 0 {
 			continue
 		}
 		w := b.window(start, opts.End)
 		template := "/" + strings.Join(ranking.filters[i].route, "/")
-		rows = append(rows, RouteStats{template, w.Requests, w.P50MS, w.P95MS, w.P99MS})
+		stats := RouteStats{template, w.Requests, w.P50MS, w.P95MS, w.P99MS}
+		if w.Requests < ranking.minimum {
+			unranked = append(unranked, stats)
+		} else {
+			rows = append(rows, stats)
+		}
 	}
 	slices.SortFunc(rows, func(a, b RouteStats) int {
 		if a.P95MS != b.P95MS {
@@ -81,5 +94,6 @@ func (ranking *RouteRanking) Read(ctx context.Context, r io.Reader, opts Options
 		}
 		return strings.Compare(a.Template, b.Template)
 	})
-	return result, rows[:min(len(rows), ranking.limit)], nil
+	n := min(len(rows), ranking.limit)
+	return result, rows[:n], append(unranked, rows[n:]...), nil
 }

@@ -57,6 +57,10 @@ func TestMonitorRouteRanking(t *testing.T) {
 				if rank == nil || rank.Rows == nil || len(rank.Rows) != tc.want {
 					t.Fatal("unexpected ranking size")
 				}
+				if tc.want == 0 && (len(rank.Unranked) != 1 || rank.Unranked[0].Template != "/orders/:id" ||
+					rank.Unranked[0].Requests != 3 || rank.Unranked[0].P50MS != 720) {
+					t.Fatal("small sample lost before reaching the dashboard")
+				}
 				if tc.want == 1 {
 					row := rank.Rows[0]
 					if rank.Minimum != 3 || rank.Limit != 1 || row.Template != "/orders/:id" || row.Requests != 3 || row.P50MS != 720 || row.P95MS != 3200 || row.P99MS != 3200 {
@@ -73,6 +77,39 @@ func TestMonitorRouteRanking(t *testing.T) {
 				t.Fatal("route left the dashboard")
 			}
 		})
+	}
+}
+
+func TestRouteTrendHistory(t *testing.T) {
+	m := newTestMonitor(t)
+	start := time.Date(2026, 1, 8, 23, 59, 0, 0, time.UTC)
+	for round := 0; round < 4; round++ {
+		stepMonitor(t, m, start.Add(time.Duration(round)*time.Minute), round)
+		view := m.journal.snapshot()
+		if round == 1 && (len(view.Incidents) != 1 || len(view.Latest.Samples[0].Ranking.Rows) != 0) {
+			t.Fatal("missing route on a repeated check must not create an incident")
+		}
+	}
+	rec := httptest.NewRecorder()
+	m.journal.handler("localhost").ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://localhost/api/incidents", nil))
+	var view incidentView
+	if json.Unmarshal(rec.Body.Bytes(), &view) != nil || len(view.Incidents) != 3 || view.Latest == nil ||
+		view.Latest.ID != view.Incidents[0].ID {
+		t.Fatal("expected the latest transition and three saved events")
+	}
+	for i, e := range view.Incidents {
+		s := e.Samples[0]
+		if s.Ranking == nil || !s.End.Equal(e.At) {
+			t.Fatal("lost route sample time or ranking")
+		}
+		rank := s.Ranking
+		if i == 1 {
+			if len(rank.Rows) != 0 || len(rank.Unranked) != 1 || rank.Unranked[0].Requests >= rank.Minimum {
+				t.Fatal("expected a low-volume window")
+			}
+		} else if len(rank.Rows) != 1 || rank.Rows[0].Template != "/orders/:id" || rank.Rows[0].P95MS != s.Metrics["p95_ms"] {
+			t.Fatal("expected the same route before and after recovery")
+		}
 	}
 }
 
