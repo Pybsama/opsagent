@@ -26,12 +26,15 @@ type tailReport struct {
 	Result  any    `json:"result"`
 }
 
+const maxTailBatches = 8
+
 type tailConfig struct {
-	cursor    logcursor.Options
-	source    string
-	opts      outcomes.CRIOptions
-	threshold int
-	every     time.Duration
+	cursor     logcursor.Options
+	source     string
+	opts       outcomes.CRIOptions
+	threshold  int
+	every      time.Duration
+	maxBatches int
 }
 
 func tailCLI(ctx context.Context, args []string, out io.Writer) error {
@@ -48,7 +51,8 @@ func tailCLI(ctx context.Context, args []string, out io.Writer) error {
 	singleString(fs, &mapping.config, "outcome-map", "可选的本地业务结果映射")
 	bindAPIP95(fs, &c.threshold)
 	fs.IntVar(&c.cursor.MaxBytes, "max-bytes", 1<<20, "每批日志字节预算，最大 8 MiB")
-	fs.DurationVar(&c.every, "every", 0, "批次间隔 5s 至 24h，省略时只读一批")
+	fs.DurationVar(&c.every, "every", 0, "每轮结束后等待 5s 至 24h，省略时只读一批")
+	fs.IntVar(&c.maxBatches, "max-batches", maxTailBatches, "仅配合 --every，有积压时每轮最多连续读取的批数（含首批，1 至 8，1 禁用追平）")
 	if err := parseLocal(ctx, fs, args, out); err != nil {
 		return err
 	}
@@ -57,6 +61,12 @@ func tailCLI(ctx context.Context, args []string, out io.Writer) error {
 		c.source != "cri" && c.source != "outcomes" || c.source != "cri" && hasFlag(fs, "route", "method", apiP95Flag) ||
 		hasFlag(fs, "every") && (c.every < 5*time.Second || c.every > 24*time.Hour) {
 		return errors.New("请检查 tail 的来源、服务、日志、检查点及间隔，详见 tail -h")
+	}
+	if c.maxBatches < 1 || c.maxBatches > maxTailBatches || c.every == 0 && hasFlag(fs, "max-batches") {
+		return errors.New("tail --max-batches 仅配合 --every 使用，范围为 1 至 8")
+	}
+	if c.every == 0 {
+		c.maxBatches = 1
 	}
 	if err := mapping.load(c.opts.Service); err != nil {
 		return err
@@ -71,7 +81,7 @@ func tailCLI(ctx context.Context, args []string, out io.Writer) error {
 	// A different filter or mapping would otherwise skip previously excluded rows.
 	c.cursor.Scope = strings.Join([]string{c.source, c.opts.Service, c.opts.Route, c.opts.Method, mapping.scope}, "\x00") + criMessageScope(c.opts.RequestMessage)
 	for {
-		err := logcursor.Consume(ctx, c.cursor, func(b logcursor.Batch) error { return c.emit(ctx, b, out) })
+		err := c.consumeRound(ctx, out)
 		if errors.Is(err, context.Canceled) && ctx.Err() != nil {
 			return nil
 		}
@@ -86,6 +96,22 @@ func tailCLI(ctx context.Context, args []string, out io.Writer) error {
 		case <-timer.C:
 		}
 	}
+}
+
+// Keep the checkpoint boundary per batch. A successful emit alone does not
+// guarantee a committed cursor, so always wait for Consume before continuing.
+func (c tailConfig) consumeRound(ctx context.Context, out io.Writer) error {
+	for i := 0; i < c.maxBatches; i++ {
+		var more bool
+		err := logcursor.Consume(ctx, c.cursor, func(b logcursor.Batch) error {
+			more = b.More && b.End > b.Start
+			return c.emit(ctx, b, out)
+		})
+		if err != nil || !more {
+			return err
+		}
+	}
+	return nil
 }
 
 func (c tailConfig) emit(ctx context.Context, b logcursor.Batch, out io.Writer) error {

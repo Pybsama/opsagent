@@ -8,6 +8,8 @@ on:
       - '.github/workflows/continuous-write.yml'
       - 'scripts/continuous_write.py'
       - 'scripts/test_continuous_write.py'
+      - 'internal/app/tail.go'
+      - 'internal/logcursor/**'
 
 permissions:
   contents: read
@@ -41,13 +43,27 @@ jobs:
           go mod download
           go mod verify
           go build -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w' -o "$RUNNER_TEMP/opsagent" ./cmd/opsagent
-      - name: Compare two independent readers on one synthetic stream
+      # Build the last pre-catch-up revision with the same compiler and flags.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: 6344176a4ae9a712ee80138b84b6df4d9f36840b
+          path: baseline
+      - name: Build the pinned baseline
+        working-directory: baseline
         run: |
-          python3 scripts/continuous_write.py "$RUNNER_TEMP/opsagent" "$RATE" > "$RUNNER_TEMP/load.json"
-          jq -c --arg sha "$(git rev-parse HEAD)" --arg go "$(go version)" \
+          go mod download
+          go mod verify
+          go build -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w' -o "$RUNNER_TEMP/before" ./cmd/opsagent
+      - name: Compare both binaries and both batch sizes on one synthetic stream
+        run: |
+          python3 scripts/continuous_write.py "$RUNNER_TEMP/opsagent" "$RATE" \
+            --baseline "$RUNNER_TEMP/before" > "$RUNNER_TEMP/load.json"
+          jq -c --arg baseline_sha "$(git -C baseline rev-parse HEAD)" \
+            --arg sha "$(git rev-parse HEAD)" --arg go "$(go version)" \
             --arg python "$(python3 --version)" --arg kernel "$(uname -sr)" \
             --argjson cpus "$(nproc)" --arg image "$ImageVersion" \
-            '. + {sha: $sha, go: $go, python: $python, kernel: $kernel, cpus: $cpus, image: $image}' \
+            '. + {sha: $sha, baseline_sha: $baseline_sha, go: $go, python: $python, kernel: $kernel, cpus: $cpus, image: $image}' \
             "$RUNNER_TEMP/load.json" > "$RUNNER_TEMP/result.json"
           echo "OPSAGENT_RESULT $(cat "$RUNNER_TEMP/result.json")"
           {

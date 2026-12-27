@@ -1,4 +1,4 @@
-"""Linux-only, bounded synthetic write load for two independent OpsAgent readers."""
+"""Linux-only, bounded synthetic write load for independent OpsAgent readers."""
 import argparse
 from contextlib import ExitStack
 import json
@@ -65,8 +65,9 @@ def close_reader(process):
 
 
 class Reader:
-    def __init__(self, stack, selector, binary, log, mib):
-        private = log.parent / str(mib)
+    def __init__(self, stack, selector, binary, log, mib, variant):
+        self.variant = variant
+        private = log.parent / f"{variant}-{mib}"
         private.mkdir(mode=0o700)
         self.budget = mib << 20
         self.cmd = [binary, "tail", "--source", "cri", "--service", "orders-api",
@@ -75,11 +76,13 @@ class Reader:
                     "--route", "/checkout"]
         if mib != 1:  # Exercise the real CLI default for the smaller reader.
             self.cmd += ["--max-bytes", str(self.budget)]
+        # Immediate batches may arrive together. Buffered readline can hide the
+        # next report from the selector until another write wakes it up.
         self.proc = subprocess.Popen(self.cmd + ["--every", "5s"], env=ENV,
-                                     stdout=subprocess.PIPE)
+                                     stdout=subprocess.PIPE, bufsize=0)
         stack.callback(close_reader, self.proc)
         selector.register(self.proc.stdout, selectors.EVENT_READ, self)
-        self.rows = self.peak_lag = 0
+        self.rows = self.peak_lag = self.sum_lag = 0
         self.polls = []
         self.complete = False
         self.caught = None
@@ -111,7 +114,9 @@ class Reader:
         self.complete = True
 
     def summary(self, start, stop):
-        return dict(max_bytes=self.budget, matched=self.rows,
+        return dict(variant=self.variant, max_bytes=self.budget, matched=self.rows,
+                    mean_pending=round(self.sum_lag / (SECONDS * HZ), 2),
+                    total_cpu_s=round(self.cpu - self.initial_cpu, 3),
                     pending_at_stop=self.pending, peak_pending=self.peak_lag,
                     more_polls=sum(p[3] for p in self.polls),
                     drain_s=round(self.caught - stop, 4),
@@ -122,12 +127,16 @@ class Reader:
                     restart_empty=True, polls=self.polls)
 
 
-def run(binary, rate):
+def run(binary, rate, baseline=None):
     with ExitStack() as stack:
         log = Path(stack.enter_context(tempfile.TemporaryDirectory())) / "access.log"
         stream = stack.enter_context(log.open("ab", buffering=0))
         selector = stack.enter_context(selectors.DefaultSelector())
-        readers = [Reader(stack, selector, binary, log, mib) for mib in (1, 8)]
+        variants = [("current", binary)]
+        if baseline is not None:
+            variants.insert(0, ("baseline", baseline))
+        readers = [Reader(stack, selector, exe, log, mib, label)
+                   for label, exe in variants for mib in (1, 8)]
         ready = set()
         deadline = monotonic() + 4
         while len(ready) < len(readers):
@@ -151,7 +160,9 @@ def run(binary, rate):
             worst = max(worst, stop - due)
             written += block
             for reader in readers:
-                reader.peak_lag = max(reader.peak_lag, written - reader.rows)
+                pending = written - reader.rows
+                reader.peak_lag = max(reader.peak_lag, pending)
+                reader.sum_lag += pending
 
         for reader in readers:
             reader.pending = written - reader.rows
@@ -176,5 +187,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("rate", type=int, choices=[100, 1000, 5000])
+    parser.add_argument("--baseline", type=Path, help="also run the pre-change CLI on the same stream")
     args = parser.parse_args()
-    print(json.dumps(run(args.binary.resolve(), args.rate)))
+    print(json.dumps(run(args.binary.resolve(), args.rate, args.baseline and args.baseline.resolve())))
