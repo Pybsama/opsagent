@@ -83,6 +83,7 @@ class Audit:
         self.samples = []
         self.generation = 0
         self.matched = 0
+        self.partial_polls = 0
         self.safe_since = None
         self.idle = False
 
@@ -93,8 +94,19 @@ class Audit:
     def accept(self, report, elapsed):
         r = report["reader"]
         gap = report.get("gap")
-        require(report["source"] == "cri" and not report["partial"] and not r["history_gap"],
-                "unexpected source, partial line or historical gap")
+        require(report["source"] == "cri", "unexpected source")
+        require(not r["history_gap"], f"historical gap at {self.matched}: {r.get('gap_reason')}")
+        # A snapshot can cut through a concurrent append. Only an active
+        # file may defer a fractional row. The next range must still join.
+        if report["partial"]:
+            require(r["file_role"] == "active" and r["state"] == "partial"
+                    and not report["more"] and 0 < r["backlog_bytes"] < WIDTH,
+                    f"invalid partial at {self.matched}: {r['file_role']} backlog={r['backlog_bytes']}")
+            self.partial_polls += 1
+            print(f"partial active snapshot at {elapsed:.3f}s: {r['backlog_bytes']} bytes pending",
+                  flush=True)
+        elif not report.get("more"):
+            require(r["backlog_bytes"] == 0, "unexplained unread bytes")
         if gap:
             require(gap == "rotated" and r["checkpoint_state"] == "reset",
                     "unexpected reset")
@@ -228,7 +240,8 @@ def run(binary, seconds):
         ticks = os.sysconf("SC_CLK_TCK")
         return dict(seconds=seconds, elapsed_s=round(end-start, 4), rate=audit.written/(end-start),
                     written=audit.written, matched=audit.matched, rotations=rotations,
-                    boundaries=audit.boundaries, max_late_ms=round(worst*1000, 2),
+                    boundaries=audit.boundaries, partial_polls=audit.partial_polls,
+                    max_late_ms=round(worst*1000, 2),
                     archive_rows=sum(b[3]-b[2]+1 for b in audit.batches if b[4]),
                     missing=0, duplicates=0, history_gap=False, restart_empty=True,
                     line_bytes=WIDTH, clock_ticks=ticks, sample_columns=SAMPLE, batch_columns=BATCH,

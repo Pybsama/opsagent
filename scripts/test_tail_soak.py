@@ -47,6 +47,33 @@ class SoakTest(unittest.TestCase):
         self.assertEqual([b[1:5] for b in self.audit.batches],
                          [[0, 1, 100, True], [1, 101, 200, False]])
 
+    def test_active_partial_resumes_on_line_boundary(self):
+        self.report.update(partial=True, more=False)
+        self.report["reader"].update(file_role="active", state="partial",
+                                     snapshot_bytes=100*WIDTH+96, backlog_bytes=96)
+        self.audit.accept(self.report, 5)
+        self.assertIsNone(self.audit.safe_since)
+        self.report.update(partial=False, start_offset=100*WIDTH, end_offset=200*WIDTH)
+        self.report["reader"].update(state="caught_up", snapshot_bytes=200*WIDTH, backlog_bytes=0)
+        self.report["result"].update(start=stamp(event_ns(101, self.audit.times)),
+                                     end=stamp(event_ns(200, self.audit.times) + 1))
+        self.audit.accept(self.report, 10)
+        self.assertEqual(self.audit.matched, 200)
+        self.assertEqual(self.audit.partial_polls, 1)
+
+    def test_reject_partial_archive_or_invalid_remainder(self):
+        self.report.update(partial=True, more=False)
+        for role, size in [("archive", 96), ("active", WIDTH), ("active", 0)]:
+            with self.subTest(role=role, size=size), self.assertRaisesRegex(RuntimeError, "partial"):
+                self.report["reader"].update(file_role=role, state="partial",
+                                             snapshot_bytes=100*WIDTH+size, backlog_bytes=size)
+                self.audit.accept(self.report, 5)
+
+    def test_history_gap_always_fails(self):
+        self.report["reader"].update(history_gap=True, gap_reason="truncated")
+        with self.assertRaisesRegex(RuntimeError, "truncated"):
+            self.audit.accept(self.report, 5)
+
     def test_reject_repeated_range(self):
         self.audit.accept(self.report, 5)
         with self.assertRaisesRegex(RuntimeError, "repeated range"):
