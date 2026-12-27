@@ -2,6 +2,10 @@
 
 [复现脚本](../scripts/measure-resources.py) · [Linux 测量工作流](../.github/workflows/resources.yml) · [业务结果演练](../examples/outcomes)
 
+## 八接口监控 · Eight-route monitor
+
+[10 分钟验收](resources/monitor-acceptance.md) · [原始数据](resources/monitor-acceptance.json)。同一份合成日志每秒新增约 2,000 条，8 个接口共用一个读取进程。121 轮报告和看板一致，重启后保留全部 7 次变化。单核平均占用 0.5733%，RSS 高水位 17.14 MiB。下面的 `tail` 测试仅覆盖增量读取，两组工作负载不同。
+
 ## Linux 持续写入与轮转 · Sustained writes and rotation
 
 两个独立的 GitHub Actions 任务分别以约每秒 2,000 条的速度写入 160 字节合成记录。按文件代次与批次序号核对，均未发现漏读、重复或重启后重读。结果仅覆盖带采样探针的 `tail`。下表的事件年龄按每个非空批次中最新的一条计算。

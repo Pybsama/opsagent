@@ -1,6 +1,6 @@
 # Third-party notices
 
-OpsAgent's own code is licensed under [Apache-2.0](LICENSE). The Go modules below retain their upstream terms. The notices correspond to the runtime dependencies in [go.mod](https://github.com/sky-bai/opsagent/blob/v0.6.0/go.mod). When distributing a build, include the notices for the components you ship.
+OpsAgent's own code is licensed under [Apache-2.0](LICENSE). The Go modules below retain their upstream terms. The notices correspond to the runtime dependencies in [go.mod](https://github.com/sky-bai/opsagent/blob/v0.7.0/go.mod). When distributing a build, include the notices for the components you ship.
 
 ## go.etcd.io/bbolt v1.3.11 · MIT
 

@@ -68,7 +68,7 @@ if [[ -f examples/incident/app.jsonl ]]; then
   fixtures=examples
 fi
 tmp=$(mktemp -d)
-trap 'rm -f "$tmp/app.jsonl" "$tmp/access.jsonl" "$tmp/demo.db" "$tmp/requests.cursor" "$tmp/follow.db" "$tmp/active.log"; rmdir "$tmp"' EXIT
+trap 'rm -f "$tmp/app.jsonl" "$tmp/access.jsonl" "$tmp/demo.db" "$tmp/requests.cursor" "$tmp/follow.db" "$tmp/active.log" "$tmp/routes.db" "$tmp/routes.json" "$tmp/routes.err"; rmdir "$tmp"' EXIT
 "$cli" redact --source app --file "$fixtures/incident/app.jsonl" --service orders-api >"$tmp/app.jsonl"
 "$cli" redact --source nginx --file "$fixtures/nginx/timed.txt" --route '/orders/:id' >"$tmp/access.jsonl"
 jq -se 'length == 5 and all(.[]; keys == ["event","service","time"])' "$tmp/app.jsonl"
@@ -81,6 +81,13 @@ jq -se 'length == 6 and all(.[]; .uri == "/redacted")' "$tmp/access.jsonl"
     .application.consumer_errors == 0 and .host.cpu_pct == 32 and
     [.report.evidence[].tool] == ["api","host","logs","db","sql"] and
     (.report.missing | length) == 0 and .report.findings[0].sources == ["db","sql"]'
+
+echo "Checking direct child coverage for one sanitized request"
+"$cli" explain-trace --file "$fixtures/incidents/device-command-polling/spans.jsonl" \
+  --trace aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --service orders --json |
+  jq -se 'length == 1 and (.[0] | .service == "orders" and
+    [.duration_ms, .direct_children_ms, .uncovered_ms] == [1640,30,1610] and
+    [.largest_gaps[].duration_ms] == [800,795,15])'
 
 echo "Checking short samples, aligned with the access log or replayed separately"
 "$cli" diagnose --file "$fixtures/nginx/timed.jsonl" --service orders-api \
@@ -133,9 +140,10 @@ echo "Checking the incremental CRI monitor and clean restart"
 # Supply adjacent minutes so that crossing a minute boundary cannot
 # invalidate this short check. Only the latest closed minute is counted.
 jq -nr '((now / 60 | floor) * 60) as $boundary |
-  ($boundary - 60, $boundary) as $at | (120, 2100) as $ms |
+  ($boundary - 60, $boundary) as $at |
+  (["/checkout",120,200], ["/checkout",2100,200], ["/pay",2100,200], ["/error",100,503]) as $row |
   ($at | todateiso8601) + " stdout F " +
-  ({message:"request.done",method:"POST",path:"/checkout",duration:$ms,status:200} | tojson)' >"$tmp/active.log"
+  ({message:"request.done",method:"POST",path:$row[0],duration:$row[1],status:$row[2]} | tojson)' >"$tmp/active.log"
 follow=(monitor --live --once --cri-file "$tmp/active.log" --cri-follow --archive-prefix archive-
   --service orders-api --history "$tmp/follow.db" --cri-request-message request.done
   --window 1m --method POST --route /checkout --api-p95-ms 2100)
@@ -145,3 +153,22 @@ for changed in true false; do
       .stream.state == "ready" and .stream.matched == 2 and .stream.p95_ms == 2100 and
       .stream.slow_requests == 1 and .stream.slow_rate == 0.5 and .stream.error_5xx_rate == 0'
 done
+
+echo "Checking independent route minimums and 5xx alerts below the latency minimum"
+# Insufficient samples intentionally yield a JSON report and exit status 1.
+rc=0
+"$cli" monitor --live --once --cri-file "$tmp/active.log" --cri-follow --archive-prefix archive- \
+  --service orders-api --history "$tmp/routes.db" --cri-request-message request.done \
+  --window 1m --api-p95-ms 2100 --cri-min-requests 2 \
+  --cri-routes 'checkout=POST /checkout,pay=POST /pay,error=POST /error' \
+  >"$tmp/routes.json" 2>"$tmp/routes.err" || rc=$?
+if [[ $rc != 1 ]] || ! jq -se 'length == 1 and (.[0] |
+    .status == "alert" and .missing == ["cri"] and (.cri_routes | length == 3) and
+    all(.cri_routes[]; .stream.min_requests == 2 and .stream.state == "ready") and
+    (.cri_routes | INDEX(.route_label) |
+      [.checkout.status, .checkout.stream.matched, .checkout.stream.p95_ms] == ["alert",2,2100] and
+      [.pay.status, .pay.stream.matched, .pay.stream.p95_ms, .pay.signals] == ["incomplete",1,2100,[]] and
+      [.error.status, .error.stream.matched, .error.stream.errors_5xx] == ["alert",1,1]))' "$tmp/routes.json"; then
+  cat "$tmp/routes.err" >&2
+  exit 1
+fi

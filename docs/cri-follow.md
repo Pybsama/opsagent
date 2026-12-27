@@ -2,7 +2,7 @@
 
 [English](#english) · [固定导出与纯增量读取](../examples/cri) · [监控与通知](monitor.md) · [完整性检测的边界](resources/rotation-recovery.md)
 
-`monitor --live --cri-follow` 把增量读取、滚动时间窗和事件历史接在一起。支持标准 CRI 和混合应用日志。v0.6.0 的 Linux 和 macOS 原生包可以监控单个接口。最新源码还支持[同一份日志监控多个接口](#同一份日志监控多个接口)。
+`monitor --live --cri-follow` 把增量读取、滚动时间窗和事件历史接在一起。支持标准 CRI 和混合应用日志。v0.7.0 的 Linux 和 macOS 原生包支持单接口监控，也支持[同一份日志监控多个接口](#同一份日志监控多个接口)。
 
 ## 在本机复现
 
@@ -72,20 +72,24 @@ watch_orders --once
 | `ready` | 已追到读取时的快照末尾，最近完整分钟有匹配数据。请另看顶层 `status` 判断接口是否异常 |
 | `catching_up` | 本轮批数用完。`backlog_bytes` 仅指当前文件，`pending_files` 是后续待处理文件数 |
 | `partial` | 活动文件末行还没写完，保留已读完整行并等待下一轮 |
-| `idle`（源码新增） | 最近完整分钟未见目标请求，但同一日志流有其他有效请求。先核对路由筛选和流量 |
+| `idle` | 最近完整分钟未见目标请求，但同一日志流有其他有效请求。先核对路由筛选和流量 |
 | `empty` / `stale` | 整个窗口没有目标请求，或仅有较早的目标样本。最近完整分钟也没有其他有效请求证据，无法判断是否停写 |
 | `unavailable` | 读取、解析、状态校验或保存失败。核对日志格式、权限、时间、单行及容量限制。修复后需有更新的完整分钟才能恢复 |
 | `history_gap` | 检测到[历史缺口风险](../examples/cri#轮转后续读与历史缺口)。即使积压归零也保留警告。数字只代表已读取的请求 |
 
 ## 同一份日志监控多个接口
 
-从当前源码构建。`--cri-routes` 接受同一服务的 2 至 8 个接口，和单接口参数 `--method`、`--route` 二选一。每项写成 `别名=方法 路径`。别名用非敏感名称，首字符为英文字母或数字，可含 `_`、`-`、`.`，最长 32 个字符。别名和方法路径组合都不能重复。标准 CRI 精确匹配日志中的方法和路由模板，混合模式只匹配指定消息的请求方法和字面路径。不会自动合并不同的订单 ID。
+`--cri-routes` 接受同一服务的 2 至 8 个接口，和单接口参数 `--method`、`--route` 二选一。每项写成 `别名=方法 路径`。别名用非敏感名称，首字符为英文字母或数字，可含 `_`、`-`、`.`，最长 32 个字符。别名和方法路径组合都不能重复。标准 CRI 精确匹配日志中的方法和路由模板，混合模式只匹配指定消息的请求方法和字面路径。不会自动合并不同的订单 ID。
 
-在源码根目录运行下面的例子。它会生成 40 条虚构请求，写入新的临时目录，不需要密钥。与上面的单接口例子使用不同的历史库。
+在解压后的原生包目录或源码根目录运行下面的例子。它会生成 40 条虚构请求，写入新的临时目录，不需要密钥。与上面的单接口例子使用不同的历史库。
 
 ```bash
 demo=$(mktemp -d)
-go build -o "$demo/opsagent" ./cmd/opsagent
+if [ -x ./opsagent ] && [ ! -f go.mod ]; then
+  cp ./opsagent "$demo/opsagent"
+else
+  go build -o "$demo/opsagent" ./cmd/opsagent
+fi
 python3 - "$demo/app.log" <<'PY'
 from datetime import datetime, timedelta, timezone
 import json, sys
@@ -128,7 +132,7 @@ watch_routes --once
 
 ## 看最近 60 分钟的接口趋势
 
-用当前源码构建。在上面的多接口示例中运行 `watch_routes --dashboard 8787`，打开[只读看板](http://127.0.0.1:8787/)，在「CRI 接口趋势」选择接口，展开「查看每分钟数值」。单接口模式使用 `default` 标签。
+在上面的多接口示例中运行 `watch_routes --dashboard 8787`，打开[只读看板](http://127.0.0.1:8787/)，在「CRI 接口趋势」选择接口，展开「查看每分钟数值」。单接口模式使用 `default` 标签。
 
 假设最近 5 分钟有 4 分钟很快，只有最后 1 分钟出现等待。告警卡片按整个 `--window` 计算 P95。趋势图的每个点从该分钟内的请求独立计算 P50、P95 和 P99。表格同时展示请求数、达到耗时阈值的条数和 5xx 数。横轴使用 UTC 结束时间，`10:03` 表示 `[10:02, 10:03)`。不能对五个 P95 求平均来还原滚动 P95。
 
@@ -161,16 +165,16 @@ watch_routes --once
 
 ## 从告警追到一条请求
 
-本节功能需使用最新源码构建，v0.6.0 下载包不包含这些改动。`stream.triage` 在告警或证据不足时提供三项本地判断。`known` 汇总已观察到的事实，`unknown` 说明这些证据还不能回答什么，`next_check` 给出下一项只读检查。可在 JSON、看板的最近检查和历史详情中查看。生成这些建议无需密钥，不会主动读取其他文件或发起网络请求。已配置的通知会附上核查建议。
+`stream.triage` 在告警或证据不足时提供三项本地判断。`known` 汇总已观察到的事实，`unknown` 说明这些证据还不能回答什么，`next_check` 给出下一项只读检查。可在 JSON、看板的最近检查和历史详情中查看。生成这些建议无需密钥，不会主动读取其他文件或发起网络请求。已配置的通知会附上核查建议。
 
 **同一分钟，其他接口还有请求吗？** 假设只监控 `POST /checkout`，上一完整分钟只看见 17 条合法的 `GET /checkout`。结果为 `status=incomplete`、`stream.state=idle`、`stream.other_requests=17`。这 17 条即使全部返回 503，也不会计入目标接口的错误率。空闲期间保留之前的告警，不向群里发通知，不消耗模型预算或重置冷却计时。`--once` 仍以非零状态退出。必须重新看到目标请求，且可用窗口的指标正常，才能确认恢复。未追平、残行和历史缺口优先处理。
 
 仅计入同一日志流内通过请求校验、方法或路径不匹配的记录。混合日志还须匹配 `--cri-request-message`。启动输出和其他类型的消息不计入。`other_requests` 每分钟最多计到 2,000 万，没有正数证据时省略。旧检查点可读，无法补算已经读过的其他请求。新版写入额外计数后，旧程序可能无法读取该历史库。降级前请保留升级前的备份。
 
-**具体哪一步慢？** P95 是整个窗口的统计量，无法标识某一次请求。拿到同一窗口内获准使用的脱敏调用记录后，才可以单独分析一条链路。以下命令在源码仓库根目录运行，使用独立的[虚构案例](https://github.com/sky-bai/opsagent/tree/main/examples/incidents/device-command-polling)，与前面的 20 条请求没有关联。
+**具体哪一步慢？** P95 是整个窗口的统计量，无法标识某一次请求。拿到同一窗口内获准使用的脱敏调用记录后，才可以单独分析一条链路。以下命令在解压后的原生包目录运行（源码根目录可用 `go run ./cmd/opsagent` 替换 `./opsagent`），使用独立的[虚构案例](https://github.com/sky-bai/opsagent/tree/main/examples/incidents/device-command-polling)，与前面的 20 条请求没有关联。
 
 ```sh
-go run ./cmd/opsagent explain-trace \
+./opsagent explain-trace \
   --file examples/incidents/device-command-polling/spans.jsonl \
   --trace aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --service orders --json
 ```
@@ -191,15 +195,15 @@ go run ./cmd/opsagent explain-trace \
 
 ## English
 
-Unpack a v0.6.0 native archive or build from source, then run the Bash example above on Linux or macOS. This opt-in mode follows one CRI method and route with a private history database and numbered archives. It does not require an external model or notifier. Existing `tail` and fixed-export monitors keep their previous behavior.
+Unpack a v0.7.0 native archive or build from source, then run the Bash example above on Linux or macOS. This opt-in mode follows one CRI method and route with a private history database and numbered archives. It does not require an external model or notifier. Existing `tail` and fixed-export monitors keep their previous behavior.
 
 The five-minute default window ends at the last UTC minute boundary. P95 uses an exact histogram across batches. Both the slow count (duration at least the configured threshold) and HTTP 5xx count use all matched requests as the denominator. The example yields 20 requests, P95 of 2,100 ms, two slow requests and one HTTP 503. Run it before the next minute boundary. Older samples alone cannot establish recovery.
 
 Each batch commits its cursor and histogram together. A partial line, unread backlog, malformed input or missing recent evidence prevents a healthy verdict. A detected archive gap produces a persistent integrity alert, suppresses regular verdicts and bypasses normal cooldown once. Preserve the files, reconcile with an independent source and start a fresh history after review. Truncation may destroy unread bytes. Normal restart deduplication cannot guarantee exactly-once external delivery across crashes.
 
-### Source changes after v0.6.0
+### Multi-route monitoring
 
-For [multiple routes in a single pass](#同一份日志监控多个接口), replace `--method` and `--route` with `--cri-routes 'checkout=POST /checkout,pay=POST /pay,search=GET /search'` in a source build. Use 2–8 distinct non-sensitive labels and exact method/path pairs for one service. Each batch advances a single cursor and all histograms atomically. Routes share the window, threshold, limits and process model budget. Rates, alerts, cooldowns and recoveries are independent. One archive gap generates a single shared warning. Reordering is safe. Changing the route set or labels requires a fresh history.
+For [multiple routes in a single pass](#同一份日志监控多个接口), replace `--method` and `--route` with `--cri-routes 'checkout=POST /checkout,pay=POST /pay,search=GET /search'`. Use 2–8 distinct non-sensitive labels and exact method/path pairs for one service. Each batch advances a single cursor and all histograms atomically. Routes share the window, threshold, limits and process model budget. Rates, alerts, cooldowns and recoveries are independent. One archive gap generates a single shared warning. Reordering is safe. Changing the route set or labels requires a fresh history.
 
 Read each `cri_routes` entry for its status and metrics. In the example, checkout has 20% slow requests, pay has 10% HTTP 5xx responses and search is idle. The group status is `alert`. The missing search sample still causes `--once` to exit with status 1. The dashboard supports label search and per-route details.
 
@@ -209,4 +213,4 @@ Set `--cri-min-requests 25` on a new history to require 25 matched requests **pe
 
 When the last closed minute contains only validated requests for other methods or routes, `stream.state=idle` and `status=incomplete`. The optional `other_requests` count saturates at 20 million per minute. These requests cannot trigger recovery, change target metrics or notify a channel. Silence alone does not establish that logging stopped. Back up the history before upgrading if a downgrade is planned.
 
-Alerts and incomplete samples include local `stream.triage` guidance. Use the separate `explain-trace` command above with the sanitized correlation fixture in a source checkout. It reports the union of direct child intervals and up to three uncovered intervals. A percentile cannot select a trace. An uncovered interval alone cannot identify a cause.
+Alerts and incomplete samples include local `stream.triage` guidance. Use the separate `explain-trace` command above with the sanitized correlation fixture in the native archive or source tree. It reports the union of direct child intervals and up to three uncovered intervals. A percentile cannot select a trace. An uncovered interval alone cannot identify a cause.
