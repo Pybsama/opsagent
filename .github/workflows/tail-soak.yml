@@ -1,0 +1,66 @@
+name: Linux tail soak
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/tail-soak.yml'
+      - 'scripts/tail_soak.py'
+      - 'scripts/test_tail_soak.py'
+      - 'cmd/opsagent/soak_linux.go'
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    name: CRI / two-hour soak
+    runs-on: ubuntu-24.04
+    timeout-minutes: 145
+    env:
+      CGO_ENABLED: '0'
+      GOWORK: 'off'
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Check the measurement harness and build an instrumented CLI
+        run: |
+          python3 -B -m unittest discover -s scripts -p test_tail_soak.py
+          go mod download
+          go mod verify
+          go build -tags opsagent_soak -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w' -o "$RUNNER_TEMP/opsagent" ./cmd/opsagent
+      - name: Check the reader and sampler for 20 seconds
+        run: |
+          python3 -B scripts/tail_soak.py "$RUNNER_TEMP/opsagent" --seconds 20 --output "$RUNNER_TEMP/smoke.json"
+          jq -e '(.samples | length) > 0 and (.batches | length) > 0' "$RUNNER_TEMP/smoke.json"
+      - name: Measure two hours of continuous writes and rotation
+        run: |
+          status=0
+          python3 -B scripts/tail_soak.py "$RUNNER_TEMP/opsagent" --seconds 7200 --output "$RUNNER_TEMP/soak.json" || status=$?
+          jq -ec --arg sha "$(git rev-parse HEAD)" --arg go "$(go version)" \
+            --arg python "$(python3 --version)" --arg kernel "$(uname -sr)" \
+            --argjson cpus "$(nproc)" --arg image "$ImageVersion" \
+            --argjson run_id "$GITHUB_RUN_ID" --argjson run_attempt "$GITHUB_RUN_ATTEMPT" \
+            'select((.samples | type) == "array" and (.batches | type) == "array") |
+             del(.samples, .batches) + {sha: $sha, go: $go, python: $python, kernel: $kernel,
+             cpus: $cpus, image: $image, run_id: $run_id, run_attempt: $run_attempt}' \
+            "$RUNNER_TEMP/soak.json" > "$RUNNER_TEMP/summary.json"
+          echo "SOAK_SUMMARY $(cat "$RUNNER_TEMP/summary.json")"
+          # Keep each log line bounded. Reconstruct by concatenating each series in log order.
+          jq -r '.samples | range(0; length; 40) as $i | "SOAK_SAMPLES " + (.[$i:$i+40] | tojson)' "$RUNNER_TEMP/soak.json"
+          jq -r '.batches | range(0; length; 40) as $i | "SOAK_BATCHES " + (.[$i:$i+40] | tojson)' "$RUNNER_TEMP/soak.json"
+          {
+            echo '### CRI reader · two-hour Linux soak'
+            echo '```json'
+            jq . "$RUNNER_TEMP/summary.json"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
