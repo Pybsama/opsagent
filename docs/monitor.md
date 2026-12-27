@@ -4,14 +4,14 @@
 
 ## 先看一个完整周期
 
-在源码根目录执行第一行。使用 v0.4.0 原生包时，解压后从第二行开始。以下演练只读内置虚构数据，不需要密钥。
+在源码根目录执行第一行。使用 v0.5.0 原生包时，解压后从第二行开始。以下演练只读内置虚构数据，不需要密钥。
 
 ```sh
 go build -o ./opsagent ./cmd/opsagent
 ./opsagent monitor --demo --every 5s --dashboard 8787 --history demo.db
 ```
 
-打开 [本机控制台](http://127.0.0.1:8787/)。当前页每 5 秒刷新一次，切到后台或焦点停留在历史列表时暂停自动刷新。选中事件可查看证据和验证建议。所有时间均为 UTC。按 Ctrl+C 停止。之后运行 `./opsagent dashboard --history demo.db --port 8787` 只读浏览已保存的历史。不要把该端口转发到公网。
+打开 [本机控制台](http://127.0.0.1:8787/)。当前页每 5 秒刷新一次，切到后台或焦点停留在趋势区或历史列表时暂停自动刷新。选中事件可查看证据和验证建议。所有时间均为 UTC。按 Ctrl+C 停止。之后运行 `./opsagent dashboard --history demo.db --port 8787` 只读浏览已保存的历史。不要把该端口转发到公网。
 
 | 轮次 | 输入 | 结果 |
 | --- | --- | --- |
@@ -24,7 +24,7 @@ go build -o ./opsagent ./cmd/opsagent
 
 ![虚构订单服务的告警、规则建议与证据](assets/monitor.png)
 
-## 慢接口排行（源码版）
+## 慢接口排行
 
 在 Nginx 监控中用 `--rank-routes` 指定非敏感路由模板。展开“最近检查”或选择历史事件，在 API 采样证据下查看当前窗口的请求数、P50、P95 和 P99（毫秒）。排行按 P95 从高到低排列，并列时按模板字典序排列。每条请求只计入第一个匹配的模板，请把具体路径放在通配模板前面。
 
@@ -40,7 +40,9 @@ go build -o ./opsagent ./cmd/opsagent
 
 ### 接口耗时趋势
 
-在仓库根目录用虚构数据试用，无需日志文件或外部服务。
+![虚构路由的耗时分位数、低样本和缺失窗口](assets/route-trend.png)
+
+下方是源码运行方式。使用 v0.5.0 原生包时，运行本页开头的演练命令即可。无需真实日志或外部服务。
 
 ```sh
 go run ./cmd/opsagent monitor --demo --every 5s --dashboard 8787
@@ -72,9 +74,9 @@ go run ./cmd/opsagent monitor --demo --every 5s --dashboard 8787
 | Nginx | `--nginx-file access.jsonl`，可加 `--route '/orders/:id'` | P95 ≥ 500ms 且至少翻倍，或 5xx 占比 ≥ 1% |
 | 应用事件 | `--app-log app.jsonl`，读取当前窗口匹配服务的分类事件 | 连接等待超时、上游或消费错误 |
 
-源码版可用 `--cri-file PATH` 检查最近一窗[单服务容器日志](../examples/cri)，支持 `--method`、`--route`、`--outcome-map` 和 `--api-p95-ms`。每轮读取固定导出，不能与其他日志来源同用。默认模式缺少可判定结果时保留缺失标记。混合日志可用 `--cri-request-message` 配合必填的方法和固定路径，只检查 HTTP 与延迟，业务结果始终未知，不能搭配 `--outcome-map`。改变过滤条件或窗口后请另用历史库。只想消费追加的完整行时用 `tail`，它不会触发监控状态变更、通知或模型分析。
+可用 `--cri-file PATH` 检查最近一窗[单服务容器日志](../examples/cri)，支持 `--method`、`--route`、`--outcome-map` 和 `--api-p95-ms`。每轮读取固定导出，不能与其他日志来源同用。默认模式缺少可判定结果时保留缺失标记。混合日志可用 `--cri-request-message` 配合必填的方法和固定路径，只检查 HTTP 与延迟，业务结果始终未知，不能搭配 `--outcome-map`。改变过滤条件或窗口后请另用历史库。只想消费追加的完整行时用 `tail`，它不会触发监控状态变更、通知或模型分析。
 
-源码版还可加 [`--outcome-log` 和 `--outcome-map`](../examples/outcomes) 检查业务失败。映射在启动时加载，监控只保留汇总计数。若启用云端分析，计数和候选说明也可发往模型。另见[运行开销](resources.md)。
+还可加 [`--outcome-log` 和 `--outcome-map`](../examples/outcomes) 检查业务失败。映射在启动时加载，监控只保留汇总计数。若启用云端分析，计数和候选说明也可发往模型。另见[运行开销](resources.md)。
 
 前三种来源沿用[短采样的环境变量与权限](../examples/sources)。默认 TLS，`--plain-loopback` 仅供隔离测试中的字面回环 IP，不能关闭云服务证书校验。阿里云需[指定地域、实例和 RAM 凭据](../pkg/aliyuncms)，请求会消耗 API 配额。凭据请由密钥管理工具注入，勿写入终端参数或 Git。
 
@@ -85,7 +87,7 @@ go run ./cmd/opsagent monitor --demo --every 5s --dashboard 8787
 
 日志为[固定导出](../examples/incident)，单文件最多 8 MiB。请在可信目录生成新文件并原子替换，程序每轮重新打开。以本轮开始前最近的整分钟为不含的结束点。`--window` 是每窗时长，默认 5 分钟，范围 1 分钟至 24 小时。Nginx 需连续两窗均有匹配请求且基线 P95 大于零。应用日志需当前窗至少一个匹配事件。没有数据不能证明服务健康。云端指标取云端时间，两次读数保留实际间隔。各来源的时间覆盖不同，不能据此证明某个请求的根因。
 
-源码版使用 `--nginx-file` 时可加 `--api-p95-ms 1500`。只有当前窗达到目标和连续两窗达到目标是两种不同信号。信号不变时，数值波动不会单独触发新告警。所有数据源完整且无异常后才报告恢复。更改、启用或关闭阈值时请换用独立的 `--history` 文件，以免把策略变化当成恢复。[离线验证](guide.md#持续偏慢的接口源码版)
+使用 `--nginx-file` 时可加 `--api-p95-ms 1500`。只有当前窗达到目标和连续两窗达到目标是两种不同信号。信号不变时，数值波动不会单独触发新告警。所有数据源完整且无异常后才报告恢复。更改、启用或关闭阈值时请换用独立的 `--history` 文件，以免把策略变化当成恢复。[离线验证](guide.md#持续偏慢的接口)
 
 ### Nginx 监控历史兼容性
 
@@ -97,7 +99,7 @@ go run ./cmd/opsagent monitor --demo --every 5s --dashboard 8787
 
 在前面的真实监控命令末尾按需追加下列参数。首次接入时建议先运行 `--once` 检查采集权限，随后使用新的历史库启用外发。
 
-- 源码版用 `--ai --ai-provider deepseek --ai-budget 3 --ai-max-output-tokens 256` 指定提供方和预算。可选 `deepseek`、`openai` 或 `ollama-cloud`。显式选择 `ollama-cloud` 时使用 1214 版，默认开启 `max` 思考。仅传 `--ai` 沿用原模型和关闭思考的配置。进程重启后重新计数。正常、纯缺失、恢复和重复轮次不请求模型。详见[三组虚构告警、提供方和用量说明](monitor-ai.md)。
+- 用 `--ai --ai-provider deepseek --ai-budget 3 --ai-max-output-tokens 256` 指定提供方和预算。可选 `deepseek`、`openai` 或 `ollama-cloud`。显式选择 `ollama-cloud` 时使用 1214 版，默认开启 `max` 思考。仅传 `--ai` 沿用原模型和关闭思考的配置。进程重启后重新计数。正常、纯缺失、恢复和重复轮次不请求模型。详见[三组虚构告警、提供方和用量说明](monitor-ai.md)。
 - 发送固定来源名、指标数值、时间跨度与距今时长、缺失来源和规则生成的候选。服务标签、实例标识、队列名、密钥、日志原文和本地路径均不进入提示词。聚合数据也可能敏感。模型仅排序候选，输出须引用有效证据。超时、非法引用或额度耗尽时保留规则建议。系统不会执行模型生成的命令。
 - `--notify feishu`、`--notify dingtalk` 或 `--notify wecom` 选择一个[群机器人](../pkg/notify)。需配置 `OPSAGENT_NOTIFY_WEBHOOK`，支持的加签方式另用 `OPSAGENT_NOTIFY_SECRET`。通知会包含服务标签、时间、异常信号、缺失来源和验证建议。请先取得接收方授权。
 - 每轮并发读取选定来源，完成后再等待 `--every`（默认 1m，5s–24h）。检测到异常且部分采集失败时仍输出 `alert` 和 `missing`。当所有来源均可用并且信号清零后才记录恢复。缺失原因排查可单独运行 `sample --live`，或检查授权、日志覆盖和云端指标时间。
@@ -112,25 +114,25 @@ go run ./cmd/opsagent monitor --demo --every 5s --dashboard 8787
 
 ## English
 
-To replay the [latency trend](#接口耗时趋势), run `go run ./cmd/opsagent monitor --demo --every 5s --dashboard 8787`.
+To replay the [latency trend](#接口耗时趋势) from a native archive, run `./opsagent monitor --demo --every 5s --dashboard 8787`.
 Select a configured template and expand the values with Tab and Enter. The plot shows P50/P95/P99 in ms by window end (UTC). Hollow points flag small samples. Gaps have no value. A failed collection uses the check time. The view combines stored transitions with the latest check, keeping the newest reading per window. Normal heartbeats are not persisted.
 
 With `--rank-routes`, the optional local `route_ranking.unranked` array keeps observations below the sample threshold or outside the top rows. Older records without those observations show gaps. Use a separate history when changing template order or window length.
 
-For the [slow route ranking](#慢接口排行源码版), build from source and pass `--rank-routes '/orders/:id,/returns/:id'` with `--nginx-file`. Use only non-sensitive templates. The first matching template wins. Expand the latest check or open a saved event to compare current-window counts and P50/P95/P99 in milliseconds. Rows sort by descending P95, then by template. Defaults are `--rank-min-requests 20` and `--rank-limit 10` (maximum 20). This local view leaves service totals and alerts unchanged. Omit `--route` when ranking multiple routes.
+For the [slow route ranking](#慢接口排行), pass `--rank-routes '/orders/:id,/returns/:id'` with `--nginx-file`. Use only non-sensitive templates. The first matching template wins. Expand the latest check or open a saved event to compare current-window counts and P50/P95/P99 in milliseconds. Rows sort by descending P95, then by template. Defaults are `--rank-min-requests 20` and `--rank-limit 10` (maximum 20). This local view leaves service totals and alerts unchanged. Omit `--route` when ranking multiple routes.
 
 Run the [four-round local demo](#先看一个完整周期) from a native archive or a source checkout. Open [the local dashboard](http://127.0.0.1:8787/). The demo creates one alert, suppresses a duplicate, records a missing source and then recovers. It never sends data. After stopping the monitor, use `./opsagent dashboard --history demo.db` to browse the latest 100 recorded transitions. The UI is in Chinese, with UTC times and a read-only JSON endpoint at `/api/incidents`.
 
 For authorized tests, select `monitor --live --service orders-api --sources mysql,redis,rabbitmq,aliyun` or a subset. See the [reader settings](../examples/sources#english) and [ECS settings](../pkg/aliyuncms). Optionally supply `--nginx-file` and `--app-log` as fixed exports, replaced atomically. Windows end at the last whole minute. Each source retains its observation time. A missing source cannot clear an alert. Timing alone cannot establish causation.
 
-In a source build, add `--api-p95-ms 1500` with `--nginx-file` to distinguish one high window from two. A timing change alone does not repeat the same signal. Use a new history file when enabling, disabling or changing the threshold. [Replay locally](guide.en.md#sustained-api-latency-source-checkout).
+Add `--api-p95-ms 1500` with `--nginx-file` to distinguish one high window from two. A timing change alone does not repeat the same signal. Use a new history file when enabling, disabling or changing the threshold. [Replay locally](guide.en.md#sustained-api-latency).
 
 **Nginx history upgrade.** Use a new `--history` file after upgrading from a version that did not bind Nginx history to its route and window. Stop the old writer and use `./opsagent dashboard --history old.db` to view previous events. The new file starts without prior alerts or cooldowns. Changing, adding or removing `--route` or changing the duration of `--window` also requires a new file. Equivalent durations such as `5m` and `300s` share the same scope.
 
-Use `--cri-file PATH` in a source build for [single-service CRI exports](../examples/cri#english). Each round checks a recent fixed window with optional `--route`, `--method`, `--outcome-map` and `--api-p95-ms`. For mixed logs use `--cri-request-message` with an exact method and path, without an outcome map. Recovery then covers only HTTP and latency. Use one log source and separate histories for different filters and windows. For appended lines use `tail`, which emits batch summaries without monitor transitions, notifications or AI.
+Use `--cri-file PATH` for [single-service CRI exports](../examples/cri#english). Each round checks a recent fixed window with optional `--route`, `--method`, `--outcome-map` and `--api-p95-ms`. For mixed logs use `--cri-request-message` with an exact method and path, without an outcome map. Recovery then covers only HTTP and latency. Use one log source and separate histories for different filters and windows. For appended lines use `tail`, which emits batch summaries without monitor transitions, notifications or AI.
 
-A source build can also [monitor business results](../examples/outcomes#english) with `--outcome-log` and an optional `--outcome-map`. With cloud ranking enabled, aggregate counts and candidate descriptions may be transmitted. [Runtime footprint](resources.md).
+You can also [monitor business results](../examples/outcomes#english) with `--outcome-log` and an optional `--outcome-map`. With cloud ranking enabled, aggregate counts and candidate descriptions may be transmitted. [Runtime footprint](resources.md).
 
 The next round starts one minute after completion by default. Use `--once` for JSON output and a nonzero exit on missing inputs or failed delivery. Use a separate private history file for each environment and target. The loopback dashboard has no login. Keep the port and reports private.
 
-Cloud ranking and notifications are disabled by default. Source builds support [DeepSeek, OpenAI and Ollama Cloud](monitor-ai.md#english) with `--ai --ai-provider NAME`. Legacy `--ai` selects Ollama Cloud. Only validated choices can prioritize checks. The default budget is three attempts per process. Restarting resets it. Cloud requests may cost money. With `--notify`, an authorized [chat robot](../pkg/notify) receives a service label, time, symptoms and verification guidance. Changed alerts share a ten-minute cooldown. Delivery failures are recorded without automatic retry. This tool cannot guarantee exactly-once delivery.
+Cloud ranking and notifications are disabled by default. The CLI supports [DeepSeek, OpenAI and Ollama Cloud](monitor-ai.md#english) with `--ai --ai-provider NAME`. Legacy `--ai` selects Ollama Cloud. Only validated choices can prioritize checks. The default budget is three attempts per process. Restarting resets it. Cloud requests may cost money. With `--notify`, an authorized [chat robot](../pkg/notify) receives a service label, time, symptoms and verification guidance. Changed alerts share a ten-minute cooldown. Delivery failures are recorded without automatic retry. This tool cannot guarantee exactly-once delivery.
