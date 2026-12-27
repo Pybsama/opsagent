@@ -2,9 +2,11 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"os"
 	"slices"
@@ -58,7 +60,7 @@ func parseMonitor(ctx context.Context, args []string, out io.Writer) (monitorCon
 	fs.DurationVar(&c.every, "every", time.Minute, "每轮结束后等待时间，5s 至 24h")
 	fs.DurationVar(&c.cooldown, "cooldown", 10*time.Minute, "相邻两次告警外发的最小间隔，1m 至 24h，恢复通知除外")
 	fs.BoolVar(&c.once, "once", false, "仅检查一次，打印一行 JSON 后退出")
-	fs.StringVar(&c.history, "history", "", "专用本地历史库，默认只在内存保留最近 100 条变更")
+	fs.StringVar(&c.history, "history", "", "专用本地历史库，切换 Nginx 路由或窗口请换文件，默认只在内存保留最近 100 条变更")
 	fs.IntVar(&c.port, "dashboard", 0, "在 127.0.0.1 指定端口提供只读控制台，默认关闭")
 	fs.BoolVar(&c.ai, "ai", false, "允许将异常聚合指标交给指定云端模型排序，可能计费")
 	singleString(fs, &c.aiProvider, "ai-provider", "配合 --ai 选择 deepseek、openai 或 ollama-cloud（默认）")
@@ -176,6 +178,11 @@ func (reg *Registry) monitorCLI(ctx context.Context, args []string, out io.Write
 		return err
 	}
 	scope := c.service + "/" + strings.Join(c.sources, ",") + c.outcomes.scope
+	if c.nginx != "" {
+		// Bind even the unfiltered case. Legacy journals cannot tell which
+		// route was monitored. Ranking options only affect local display.
+		scope += fmt.Sprintf("/nginx=%x", sha256.Sum256([]byte(c.route+"\x00"+c.window.String())))
+	}
 	if c.cri != "" {
 		scope += c.criScope()
 	}

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- [Nginx 监控](docs/monitor.md#nginx-监控历史兼容性)按路由和窗口校验历史库，防止误报恢复。升级后请为 Nginx 监控新建历史库，旧库可用 `dashboard` 只读查看。
+- [Nginx monitoring](docs/monitor.md#english) now checks the route and window before reusing history to prevent false recoveries. Start a fresh Nginx history file on upgrade. Use `dashboard` to read older files.
+
 - [CRI 混合日志](examples/cri)新增 `--cri-request-message`，在诊断、监控和断点续读时按消息名、方法与固定路径筛选毫秒级请求。原格式和原检查点继续可用。
 - [Mixed CRI logs](examples/cri#english) can opt into `--cri-request-message` for exact HTTP request filtering in `diagnose`, `monitor` and `tail`. Existing schemas and checkpoints keep their defaults. Use keyed fields for `outcomes.CRIOptions`.
 

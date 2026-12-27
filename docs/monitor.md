@@ -71,6 +71,12 @@ go build -o ./opsagent ./cmd/opsagent
 
 源码版使用 `--nginx-file` 时可加 `--api-p95-ms 1500`。只有当前窗达到目标和连续两窗达到目标是两种不同信号。信号不变时，数值波动不会单独触发新告警。所有数据源完整且无异常后才报告恢复。更改、启用或关闭阈值时请换用独立的 `--history` 文件，以免把策略变化当成恢复。[离线验证](guide.md#持续偏慢的接口源码版)
 
+### Nginx 监控历史兼容性
+
+使用 `--nginx-file` 时，历史库会校验 `--route` 和 `--window`。切换路由、添加或移除路由过滤、改变窗口长度时，请指定新的 `--history` 文件。否则监控在采集前退出，避免把其他接口的正常结果当作故障恢复。`5m` 和 `300s` 等价。仅调整排行显示参数不会改变告警范围。
+
+升级前的 Nginx 历史库没有记录这一配置摘要，即使沿用默认参数也需新建文件。停止原监控后，可用 `./opsagent dashboard --history old.db` 只读查看旧事件。新库从空历史开始，不继承旧告警和冷却状态。
+
 ## 模型与通知如何工作
 
 在前面的真实监控命令末尾按需追加下列参数。首次接入时建议先运行 `--once` 检查采集权限，随后使用新的历史库启用外发。
@@ -97,6 +103,8 @@ Run the [four-round local demo](#先看一个完整周期) from a native archive
 For authorized tests, select `monitor --live --service orders-api --sources mysql,redis,rabbitmq,aliyun` or a subset. See the [reader settings](../examples/sources#english) and [ECS settings](../pkg/aliyuncms). Optionally supply `--nginx-file` and `--app-log` as fixed exports, replaced atomically. Windows end at the last whole minute. Each source retains its observation time. A missing source cannot clear an alert. Timing alone cannot establish causation.
 
 In a source build, add `--api-p95-ms 1500` with `--nginx-file` to distinguish one high window from two. A timing change alone does not repeat the same signal. Use a new history file when enabling, disabling or changing the threshold. [Replay locally](guide.en.md#sustained-api-latency-source-checkout).
+
+**Nginx history upgrade.** Use a new `--history` file after upgrading from a version that did not bind Nginx history to its route and window. Stop the old writer and use `./opsagent dashboard --history old.db` to view previous events. The new file starts without prior alerts or cooldowns. Changing, adding or removing `--route` or changing the duration of `--window` also requires a new file. Equivalent durations such as `5m` and `300s` share the same scope.
 
 Use `--cri-file PATH` in a source build for [single-service CRI exports](../examples/cri#english). Each round checks a recent fixed window with optional `--route`, `--method`, `--outcome-map` and `--api-p95-ms`. For mixed logs use `--cri-request-message` with an exact method and path, without an outcome map. Recovery then covers only HTTP and latency. Use one log source and separate histories for different filters and windows. For appended lines use `tail`, which emits batch summaries without monitor transitions, notifications or AI.
 
