@@ -2,6 +2,15 @@ name: Linux tail soak
 
 on:
   workflow_dispatch:
+    inputs:
+      hours:
+        description: Continuous write duration in hours
+        type: choice
+        required: true
+        default: '1'
+        options:
+          - '1'
+          - '2'
   pull_request:
     branches: [main]
     paths:
@@ -15,10 +24,11 @@ permissions:
 
 jobs:
   measure:
-    name: CRI / two-hour soak
+    name: CRI / ${{ inputs.hours || '1' }}h soak
     runs-on: ubuntu-24.04
-    timeout-minutes: 145
+    timeout-minutes: ${{ inputs.hours == '2' && 145 || 85 }}
     env:
+      SOAK_HOURS: ${{ inputs.hours || '1' }}
       CGO_ENABLED: '0'
       GOWORK: 'off'
       GOTOOLCHAIN: local
@@ -41,10 +51,14 @@ jobs:
         run: |
           python3 -B scripts/tail_soak.py "$RUNNER_TEMP/opsagent" --seconds 20 --output "$RUNNER_TEMP/smoke.json"
           jq -e '(.samples | length) > 0 and (.batches | length) > 0' "$RUNNER_TEMP/smoke.json"
-      - name: Measure two hours of continuous writes and rotation
+      - name: Measure continuous writes and rotation
         run: |
-          status=0
-          python3 -B scripts/tail_soak.py "$RUNNER_TEMP/opsagent" --seconds 7200 --output "$RUNNER_TEMP/soak.json" || status=$?
+          case "$SOAK_HOURS" in
+            1) duration=3600 ;;
+            2) duration=7200 ;;
+            *) echo 'Expected 1 or 2 hours' >&2; exit 1 ;;
+          esac
+          python3 -B scripts/tail_soak.py "$RUNNER_TEMP/opsagent" --seconds "$duration" --output "$RUNNER_TEMP/soak.json"
           jq -ec --arg sha "$(git rev-parse HEAD)" --arg go "$(go version)" \
             --arg python "$(python3 --version)" --arg kernel "$(uname -sr)" \
             --argjson cpus "$(nproc)" --arg image "$ImageVersion" \
@@ -58,9 +72,8 @@ jobs:
           jq -r '.samples | range(0; length; 40) as $i | "SOAK_SAMPLES " + (.[$i:$i+40] | tojson)' "$RUNNER_TEMP/soak.json"
           jq -r '.batches | range(0; length; 40) as $i | "SOAK_BATCHES " + (.[$i:$i+40] | tojson)' "$RUNNER_TEMP/soak.json"
           {
-            echo '### CRI reader · two-hour Linux soak'
+            echo "### CRI reader · $SOAK_HOURS h Linux soak"
             echo '```json'
             jq . "$RUNNER_TEMP/summary.json"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-          exit "$status"

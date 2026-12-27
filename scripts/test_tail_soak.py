@@ -2,10 +2,22 @@ import io
 import json
 import unittest
 
-from tail_soak import Audit, BLOCK, WIDTH, block, complete_lines, event_ns, stamp, summarize
+from tail_soak import Audit, BLOCK, WIDTH, block, complete_lines, event_ns, rotation_plan, stamp, summarize
 
 
 class SoakTest(unittest.TestCase):
+    def test_rotation_schedule(self):
+        self.assertEqual(rotation_plan(20), [7])
+        for hours in (1, 2):
+            seconds = hours * 3600
+            with self.subTest(hours=hours):
+                plan = rotation_plan(seconds)
+                self.assertEqual(len(plan), hours * 60)
+                self.assertEqual((plan[0], plan[-1]), (30, seconds - 30))
+                self.assertTrue(all(b - a == 60 for a, b in zip(plan, plan[1:])))
+        with self.assertRaises(ValueError):
+            rotation_plan(5400)
+
     def test_block_crosses_second(self):
         now = 1800000000000020
         start = 14400001
