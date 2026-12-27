@@ -8,6 +8,7 @@ import (
 	"io"
 	"regexp"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -28,6 +29,18 @@ type CRIOptions struct {
 	// message, an exact Method and a literal Route against method and path.
 	// duration is in milliseconds. Business outcomes are always unknown.
 	RequestMessage string
+
+	// LatencyThresholdMS counts matching requests at or above this duration.
+	// Zero disables the summary.
+	LatencyThresholdMS int
+}
+
+// CRILatencyLimit measures a threshold against the same population as P95.
+// Rate is AtOrAbove divided by the number of matching requests.
+type CRILatencyLimit struct {
+	ThresholdMS int     `json:"threshold_ms"`
+	AtOrAbove   int     `json:"at_or_above"`
+	Rate        float64 `json:"rate"`
 }
 
 // CRIResult reports stream counts and nearest-rank latencies for Matched
@@ -35,12 +48,13 @@ type CRIOptions struct {
 // ReadBatch, or are zero along with the percentiles if nothing matched.
 type CRIResult struct {
 	Result
-	Filtered int `json:"filtered"`
-	Stdout   int `json:"stdout"`
-	Stderr   int `json:"stderr"`
-	P50MS    int `json:"p50_ms"`
-	P95MS    int `json:"p95_ms"`
-	P99MS    int `json:"p99_ms"`
+	Filtered     int              `json:"filtered"`
+	Stdout       int              `json:"stdout"`
+	Stderr       int              `json:"stderr"`
+	P50MS        int              `json:"p50_ms"`
+	P95MS        int              `json:"p95_ms"`
+	P99MS        int              `json:"p99_ms"`
+	LatencyLimit *CRILatencyLimit `json:"latency_limit,omitempty"`
 }
 
 var (
@@ -74,6 +88,9 @@ func (opts CRIOptions) Validate() error {
 }
 
 func (opts CRIOptions) validateFilters() error {
+	if opts.LatencyThresholdMS < 0 {
+		return errors.New("outcomes: negative CRI latency threshold")
+	}
 	if opts.RequestMessage != "" && (!requestName.MatchString(opts.RequestMessage) ||
 		opts.Method == "" || opts.Route == "" || strings.Contains(opts.Route, ":") || opts.Mapping != nil) {
 		return errors.New("outcomes: CRI request mode requires a message identifier, method, literal path and no outcome mapping")
@@ -126,6 +143,12 @@ func ReadCRI(ctx context.Context, r io.Reader, opts CRIOptions) (CRIResult, erro
 		result.P50MS = nearestRank(50)
 		result.P95MS = nearestRank(95)
 		result.P99MS = nearestRank(99)
+		if limit := opts.LatencyThresholdMS; limit > 0 {
+			first := sort.Search(n, func(i int) bool { return int(durations[i]) >= limit })
+			result.LatencyLimit = &CRILatencyLimit{
+				ThresholdMS: limit, AtOrAbove: n - first, Rate: float64(n-first) / float64(n),
+			}
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return CRIResult{}, err
