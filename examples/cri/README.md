@@ -58,20 +58,36 @@ head -n 1 examples/cri/requests.cri > "$work/requests.log"
 read_orders
 ```
 
-四次独立启动依次得到 2 条、没有新增（`result: null`）、2 条、1 条（`gap: "rotated"`）。每轮只输出一行汇总 JSON。`tail` 也可读 `--source outcomes` 的业务结果 JSONL，后者不接受方法、模板或延迟参数。增量批次没有固定时窗，不能把空批次当作恢复，也不能直接平均多批的 P95。
+四次独立启动依次得到 2 条、没有新增（`result: null`）、2 条、1 条（`gap: "rotated"`）。每批输出一行汇总 JSON。`tail` 也可读 `--source outcomes` 的业务结果 JSONL，后者不接受方法、模板或延迟参数。增量批次没有固定时窗，不能把空批次当作恢复，也不能直接平均多批的 P95。
 
 | 输出或情形 | 行为 |
 | --- | --- |
 | `start_offset`、`end_offset` | 本次消费的字节区间，包含起点、不包含终点。首次从零开始。所有完整行都被筛掉时仍推进，`matched` 为 0，时间为零值。 |
-| `more: true` | 还有字节超出本轮预算。默认每轮最多读取 1 MiB 新数据，`--max-bytes` 可设 1 至 8388608 字节，包含换行。另有少量固定大小的检查点和边界校验读取。首行超预算时报错，请核对行长和预算。 |
+| `more: true` | 还有字节超出本批预算。默认每批最多读取 1 MiB 新数据，`--max-bytes` 可设 1 至 8388608 字节，包含换行。另有少量固定大小的检查点和边界校验读取。首行超预算时报错，请核对行长和预算。 |
 | `partial: true` | 到达文件末尾，末行缺少 LF。只处理前面的完整行，下一轮重读未完成部分。 |
 | `P` 标签、损坏行、重复 JSON 键或服务不符 | 即使在窗外也拒绝整份输入。增量模式拒绝整个当前批次，位置不变。请先在上游重组分片或修正导出。 |
 | `gap: "rotated"` 或 `"truncated"` | 文件身份变更、长度缩短至偏移之前或边界摘要变化，回到零点。不会追读旧文件，可能漏掉旧尾部或重读内容。保留旧文件，按需单独核对。相同文件截断后迅速回长，若旧位置前最多 256 字节相同，可能无法识别。 |
 | 文件暂时消失、权限不符、检查点损坏或绑定变化 | 报错退出，保留原检查点。修复后重试。确认需要从头重放时另选新检查点。 |
 
-省略 `--every` 只处理一批。指定 `--every 5s` 时，每轮结束再等 5 秒，最长可设 24 小时。解析和标准输出写入成功后，程序重新检查文件，使用同目录临时文件同步后原子替换检查点。输出后、提交前中断可能造成重复，消费者应能处理重放。进程不确认下游是否已持久化。
+### 持续读取与自适应追平
 
-检查点是 121 字节的私有二进制文件（`0600`）。仅保存版本、设备和 inode、偏移、来源绑定与边界摘要、校验和。绑定包含绝对日志路径、格式、服务、方法、模板和映射文件内容。检查点不保存日志原文或路径明文。轮次执行时会独占检查点父目录的文件锁，并发读取不同来源请各用独立目录。不要共用一个检查点或使用符号链接。检查点本身被删除后程序会当作首次运行。
+省略 `--every` 时只处理一批。指定 `--every 5s` 时，如果本批 `more: true`、`end_offset > start_offset` 且检查点提交成功，程序立即读取下一批。追平、遇到未完成的末行或达到批数上限后，等待 5 秒再开始下一轮。等待间隔可设为 5 秒至 24 小时。
+
+每轮默认最多 8 批，包含首批。`--max-batches` 仅可与 `--every` 一起使用，取值 1 至 8，设为 1 可恢复每批后等待的行为。批数和字节预算限制每轮工作量，实际 CPU 和内存占用随输入而变化。
+
+沿用上面的临时目录，为四行样例单独建一个检查点。把每批预算缩小到 200 字节，每批只容纳一行。前两批连续输出，等 5 秒后再输出两批。按 Ctrl+C 停止。
+
+```sh
+./opsagent tail --source cri --service orders-api --file examples/cri/requests.cri \
+  --outcome-map examples/outcomes/orders-map.json --checkpoint "$work/catchup.cursor" \
+  --max-bytes 200 --every 5s --max-batches 2
+```
+
+### 检查点与重放
+
+每批解析和标准输出写入成功后，程序重新检查文件，使用同目录临时文件同步后原子替换检查点。输出后、提交前中断可能造成重复，消费者应能处理重放。进程不确认下游是否已持久化。
+
+检查点是 121 字节的私有二进制文件（`0600`）。仅保存版本、设备和 inode、偏移、来源绑定与边界摘要、校验和。绑定包含绝对日志路径、格式、服务、方法、模板和映射文件内容。检查点不保存日志原文或路径明文。每批处理期间会独占检查点父目录的文件锁，并发读取不同来源请各用独立目录。不要共用一个检查点或使用符号链接。检查点本身被删除后程序会当作首次运行。
 
 ## English
 
@@ -83,6 +99,10 @@ For [mixed application logs](#混合应用日志--mixed-application-logs), opt i
 
 Only an exact top-level `message` selects a request. Use an ASCII identifier of 1–128 letters, digits, dots, underscores or hyphens starting with a letter or digit. Every such request needs uppercase `method`, a slash-prefixed `path`, integer HTTP `status` (100–599) and integer `duration` in milliseconds (0–86400000). Filters match the literal path and method. No template expansion or URI parsing occurs. Never pass identifying paths. Body fields and business codes are ignored and `--outcome-map` is rejected. In this mode `monitor` tracks HTTP and latency only. No matches or a read failure still mean missing evidence. Use a fresh history or cursor when switching modes or markers.
 
-The incremental example runs `tail` four times on Linux or macOS. Expect 2 rows, null, 2 rows, then 1 row with `gap: "rotated"`. Use `--source outcomes` for business JSONL without CRI filters. Each run reads a single batch unless `--every` is set (5s to 24h). Counts cover complete LF-terminated rows in [start_offset, end_offset). Filtered rows advance the cursor. Empty batches give no evidence of recovery. `more` means data beyond the budget (default 1 MiB, maximum 8 MiB). `partial` leaves an unfinished last line for the next read. A row over budget fails the batch.
+The incremental example runs `tail` four times on Linux or macOS. Expect 2 rows, null, 2 rows, then 1 row with `gap: "rotated"`. Use `--source outcomes` for business JSONL without CRI filters. Each run reads a single batch unless `--every` is set (5s to 24h). Counts cover complete LF-terminated rows in [start_offset, end_offset). Filtered rows advance the cursor. Empty batches give no evidence of recovery. `more` means data beyond the per-batch budget (default 1 MiB, maximum 8 MiB). `partial` leaves an unfinished last line for the next read. A row over budget fails the batch.
+
+With `--every`, both sources support adaptive catch-up. After a successful checkpoint commit, the reader starts another batch immediately if `more` is true and `end_offset > start_offset`. Each batch emits one JSON line. The reader waits for the configured interval after it catches up or reaches the round limit. The default is eight batches including the first. Use `--max-batches` (1–8, requires `--every`) to lower this limit. Set it to 1 to wait after every batch. These limits bound work per round without imposing a hard CPU or memory cap.
+
+The [catch-up example](#持续读取与自适应追平) uses a fresh checkpoint and 200 bytes per batch. It emits two one-row summaries, waits five seconds, then emits two more. Press Ctrl+C to stop.
 
 Use a separate trusted persistent local directory per concurrent consumer. A nonblocking directory lock protects the private 0600 checkpoint. It stores file identity, offset and digests, with no raw logs or plaintext paths. Changing the source path, service, format, filters or mapping requires a fresh checkpoint. Keep it across restarts. Missing logs or invalid checkpoints fail closed. A missing checkpoint starts from zero. Output precedes atomic checkpoint replacement, so interruption can replay a batch. Rotation or detected truncation resets the offset with a gap warning. The old file is not drained. A truncate-and-regrow that preserves the last 256 bytes before the cursor can go unnoticed.
