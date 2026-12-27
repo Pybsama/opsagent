@@ -14,9 +14,10 @@ import (
 
 // Route templates stay local, separate from the metrics used for model ranking.
 type routeRanking struct {
-	Minimum int                   `json:"min_requests"`
-	Limit   int                   `json:"limit"`
-	Rows    []nginxlog.RouteStats `json:"rows"`
+	Minimum  int                   `json:"min_requests"`
+	Limit    int                   `json:"limit"`
+	Rows     []nginxlog.RouteStats `json:"rows"`
+	Unranked []nginxlog.RouteStats `json:"unranked,omitempty"`
 }
 
 // At most one reader per named source. Preserve configured order regardless of
@@ -58,13 +59,13 @@ func (m *monitor) readSource(ctx context.Context, source string, end time.Time) 
 	opts := nginxlog.Options{Service: c.service, Format: "auto", Duration: c.window, End: end, Route: c.route}
 	switch source {
 	case "api":
-		var rows []nginxlog.RouteStats
+		var rows, unranked []nginxlog.RouteStats
 		a, err := readExport(c.nginx, func(r io.Reader) (nginxlog.Result, error) {
 			if c.ranking == nil {
 				return nginxlog.Read(ctx, r, opts)
 			}
-			result, ranked, err := c.ranking.Read(ctx, r, opts)
-			rows = ranked
+			result, ranked, other, err := c.ranking.ReadWithUnranked(ctx, r, opts)
+			rows, unranked = ranked, other
 			return result, err
 		})
 		if err != nil {
@@ -72,7 +73,7 @@ func (m *monitor) readSource(ctx context.Context, source string, end time.Time) 
 		}
 		s.Metrics = a.Signals()["api"]
 		if c.ranking != nil {
-			s.Ranking = &routeRanking{Minimum: c.rankMin, Limit: c.rankLimit, Rows: rows}
+			s.Ranking = &routeRanking{Minimum: c.rankMin, Limit: c.rankLimit, Rows: rows, Unranked: unranked}
 		}
 	case "cri":
 		a, err := criExport(ctx, c.cri, c.criOptions(end), c.apiP95MS)
@@ -123,6 +124,19 @@ func demoSamples(now time.Time, round int) ([]sourceSample, []string) {
 		return sourceSample{Source: name, Service: "orders-api", Start: now.Add(-d), End: now, Metrics: values}
 	}
 	api := sample("api", 5*time.Minute, map[string]int{"p95_ms": 3200, "previous_p95_ms": 120, "requests": 10000, "errors_5xx": 35})
+	// Route coverage can change independently of the service-wide signals.
+	api.Ranking = &routeRanking{Minimum: 20, Limit: 10, Rows: []nginxlog.RouteStats{}}
+	route := nginxlog.RouteStats{Template: "/orders/:id", Requests: 800, P50MS: 180, P95MS: 3200, P99MS: 4100}
+	switch phase {
+	case 0:
+		api.Ranking.Rows = append(api.Ranking.Rows, route)
+	case 2:
+		route.Requests, route.P50MS, route.P95MS, route.P99MS = 4, 90, 190, 190
+		api.Ranking.Unranked = []nginxlog.RouteStats{route}
+	case 3:
+		route.P50MS, route.P95MS, route.P99MS = 80, 130, 240
+		api.Ranking.Rows = append(api.Ranking.Rows, route)
+	}
 	db := sample("mysql", 20*time.Millisecond, map[string]int{"oldest_trx_ms": 92000, "lock_waiters": 7, "max_lock_wait_ms": 4000})
 	cache := sample("redis", time.Second, map[string]int{"hit_rate_pct": 67, "memory_pct": 76, "connected_clients": 50})
 	if phase >= 2 {

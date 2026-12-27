@@ -51,6 +51,19 @@ func TestRouteRanking(t *testing.T) {
 					t.Fatal("returned partial ranking")
 				}
 			}
+			rank, err := nginxlog.NewRouteRanking(append(templates, "/absent"), 2, 2)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, rows, other, err := rank.ReadWithUnranked(ctx, strings.NewReader(log), opts)
+			rare := nginxlog.RouteStats{Template: "/rare/:id", Requests: 1, P50MS: 9999, P95MS: 9999, P99MS: 9999}
+			if err != nil || got != base || !slices.Equal(rows, want[:2]) ||
+				len(other) != 2 || !slices.Contains(other, rare) || !slices.Contains(other, want[2]) {
+				t.Fatal("expected only the low-volume and below-cutoff observations outside the ranking")
+			}
+			if _, rows, other, err := rank.ReadWithUnranked(ctx, strings.NewReader(log+"\nbroken"), opts); err == nil || rows != nil || other != nil {
+				t.Fatal("returned partial route history")
+			}
 		})
 	}
 }
