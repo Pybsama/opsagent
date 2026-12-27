@@ -44,3 +44,9 @@ python3 -B scripts/monitor_acceptance.py "$work/opsagent-accept" --output "$work
 The [writer](../../scripts/monitor_fixture.py) appends 100 synthetic 160-byte rows every 50 ms for 600 seconds. The five-minute window uses a 1,500 ms P95 limit and a ten-request minimum. The [oracle](../../scripts/monitor_oracle.py) independently constructs the expected populations. Every five seconds the [driver](../../scripts/monitor_acceptance.py) checks each route against those expectations and compares the CLI to the loopback dashboard. All 121 reports passed. The final 88 route-minute rows sum to 1,200,100 requests. Counts and distributions are checked in aggregate, without a per-request identity ledger. No notifications, model calls, rotations or browser rendering are part of this run.
 
 The JSON lists column names for the sample and round arrays. CPU is expressed as a percentage of one logical core. Memory includes the in-process probe. Zero reported snapshot backlog does not bound latency between polls. See [rotation testing](rotation-recovery.md) for a different workload.
+
+## 延长验证时间 · Longer runs
+
+[手动运行工作流](https://github.com/sky-bai/opsagent/actions/workflows/monitor-acceptance.yml)默认 60 分钟，可选 10 或 120 分钟。修改测试脚本的拉取请求仍只跑 10 分钟。在 Linux 上也可为上面的 Python 命令添加 `--minutes 60` 或 `--minutes 120`。两小时需要约 2.3 GB 的合成日志空间，另需预留检查点和采样空间。
+
+The manual workflow defaults to 60 minutes. Choose 120 minutes to observe a full hour after the chart first reaches capacity. Pull requests that change this harness run for 10 minutes. The same monitor and history stay open between cycles. Only the initial cycle receives a seed. Every ten minutes the writer repeats the traffic pattern, with new UTC timestamps. The oracle carries the five-minute window across cycle boundaries and checks which 60 points remain. Expect 37 transitions at one hour and 73 at two hours. Only the final retained trend is included in the output alongside all samples, rounds and transitions.
