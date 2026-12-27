@@ -84,6 +84,25 @@ details[open] .toggle::after { transform: rotate(225deg); margin-bottom: -1px; }
 #error, .missing { margin-bottom: 16px; background: #332a21; color: var(--amber); }
 
 #stream:not(:empty) { margin-bottom: 20px; }
+.cri-routes { margin-top: 16px; border-block: 1px solid var(--line); }
+.cri-route + .cri-route { border-top: 1px solid var(--line); }
+.cri-route summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 6em minmax(0, 1fr) 8em auto;
+  gap: 4px 14px;
+  padding: 12px;
+}
+.cri-route[open] summary { background: var(--panel); }
+.cri-route .route-signals { grid-column: 1 / -1; color: var(--amber); font-size: 14px; }
+.cri-route .stream, #detail .cri-route .stream { margin: 0; padding: 14px 12px 18px; border: none; }
+#evidence > strong { display: block; margin-top: 18px; color: var(--mint); }
+
+@media (max-width: 680px), (min-width: 801px) and (max-width: 1030px) {
+  .cri-route summary { grid-template-columns: minmax(0, 1fr) auto auto; gap: 4px 10px; padding-inline: 6px; }
+  .cri-route .toggle { grid-row: 1; grid-column: 3; }
+  .cri-route summary > :nth-child(4) { grid-column: 2 / -1; text-align: right; }
+  .cri-route .stream, #detail .cri-route .stream { padding-inline: 6px; }
+}
 .stream .line { flex-wrap: wrap; }
 .stream h2, .stream h3 { font-size: 18px; margin: 0; }
 .stream dd { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 12px; }

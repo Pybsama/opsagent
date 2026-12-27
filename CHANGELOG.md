@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- [多接口监控](docs/cri-follow.md#同一份日志监控多个接口)用 `--cri-routes` 一次读取同一服务的日志，分别统计和告警。Monitor 2–8 CRI routes in one pass, with independent alerts and a shared checkpoint.
+
 - [CRI 增量监控](docs/cri-follow.md)区分目标接口空闲和缺少日志证据，告警附带本地只读核查建议。`explain-trace` 可从脱敏调用记录中找出最长的未覆盖时段。
 - CRI monitoring now reports other-route activity separately and offers read-only triage guidance. Use `explain-trace` to inspect uncovered time in a sanitized request timeline.
 

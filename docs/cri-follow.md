@@ -1,8 +1,8 @@
-# 用持续追加的容器日志监控一个接口
+# 用持续追加的容器日志监控接口
 
 [English](#english) · [固定导出与纯增量读取](../examples/cri) · [监控与通知](monitor.md) · [完整性检测的边界](resources/rotation-recovery.md)
 
-`monitor --live --cri-follow` 把增量读取、滚动时间窗和事件历史接在一起。适用于一个服务的一条路由，支持标准 CRI 和混合应用日志。从 v0.6.0 起，Linux 和 macOS 原生包均可使用。
+`monitor --live --cri-follow` 把增量读取、滚动时间窗和事件历史接在一起。支持标准 CRI 和混合应用日志。v0.6.0 的 Linux 和 macOS 原生包可以监控单个接口。最新源码还支持[同一份日志监控多个接口](#同一份日志监控多个接口)。
 
 ## 在本机复现
 
@@ -77,6 +77,55 @@ watch_orders --once
 | `unavailable` | 读取、解析、状态校验或保存失败。核对日志格式、权限、时间、单行及容量限制。修复后需有更新的完整分钟才能恢复 |
 | `history_gap` | 检测到[历史缺口风险](../examples/cri#轮转后续读与历史缺口)。即使积压归零也保留警告。数字只代表已读取的请求 |
 
+## 同一份日志监控多个接口
+
+从当前源码构建。`--cri-routes` 接受同一服务的 2 至 8 个接口，和单接口参数 `--method`、`--route` 二选一。每项写成 `别名=方法 路径`。别名用非敏感名称，首字符为英文字母或数字，可含 `_`、`-`、`.`，最长 32 个字符。别名和方法路径组合都不能重复。标准 CRI 精确匹配日志中的方法和路由模板，混合模式只匹配指定消息的请求方法和字面路径。不会自动合并不同的订单 ID。
+
+在源码根目录运行下面的例子。它会生成 40 条虚构请求，写入新的临时目录，不需要密钥。与上面的单接口例子使用不同的历史库。
+
+```bash
+demo=$(mktemp -d)
+go build -o "$demo/opsagent" ./cmd/opsagent
+python3 - "$demo/app.log" <<'PY'
+from datetime import datetime, timedelta, timezone
+import json, sys
+at = datetime.now(timezone.utc).replace(second=0, microsecond=0) - timedelta(seconds=1)
+with open(sys.argv[1], "w") as f:
+    for i in range(20):
+        for path, duration, status in [
+            ("/checkout", 2100 if i < 4 else 120, 200),
+            ("/pay", 90, 503 if i < 2 else 200),
+        ]:
+            event = dict(message="request.done", method="POST", path=path,
+                         duration=duration, status=status)
+            print(at.isoformat(), "stdout F", json.dumps(event), file=f)
+PY
+watch_routes() {
+  "$demo/opsagent" monitor --live --service orders-api \
+    --cri-follow --cri-file "$demo/app.log" --cri-request-message request.done \
+    --cri-routes 'checkout=POST /checkout,pay=POST /pay,search=GET /search' \
+    --history "$demo/routes.db" --archive-prefix archive- \
+    --window 5m --api-p95-ms 1500 "$@"
+}
+watch_routes --once
+```
+
+在同一分钟查看 `cri_routes` 数组，或执行 `watch_routes --dashboard 8787` 后打开本机看板。按别名展开详情或筛选历史。示例日志停止追加，下一完整分钟将缺少新样本。
+
+| `route_label` | 匹配数 | P95 | 慢请求占比 | 5xx 占比 | 判断 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `checkout` | 20 | 2,100 ms | 20% | 0% | 达到延迟阈值 |
+| `pay` | 20 | 90 ms | 0% | 10% | 5xx 比例偏高 |
+| `search` | 0 | — | — | — | `idle`，同一分钟有 40 条其他请求 |
+
+**如何读结果**　顶层 `status` 按告警、证据不完整、恢复、正常的顺序取优先级。各子项含 `route_label`、`status`、`changed`、`stream` 与通知状态。这里顶层为 `alert`，同时 `missing` 包含 `cri`，因为 `search` 没有新证据。只要有接口缺数据或通知失败，`--once` 打印 JSON 后以非零状态退出。本例预期退出码为 1。不要把静默接口的 0 条样本解释为错误率 0%。
+
+**哪些相互独立**　每个接口有自己的请求数、耗时直方图、5xx 比例、告警、冷却和恢复状态。下单恢复时，支付仍可处于告警中。任一接口变化会保存一条整组快照，最多保留最近 100 次变更。别名出现在看板、事件历史和已配置的通知中。模型默认关闭。启用后，各接口按别名顺序共享进程请求预算，路由别名和路径不进入模型证据。
+
+**哪些共用**　同一服务、日志文件、消息筛选、时间窗、阈值和归档设置。每批数据读取一次，每行解析一次。每条请求最多进入一个目标接口的统计。所有接口共享每轮读取上限、一个检查点、2,000 万条匹配请求、262,144 个直方图区间和 8 MiB 聚合状态上限。一个批次解析失败时，所有窗口和游标都停在上次成功提交的位置。历史缺口影响全组，同一缺口只发一条共享提醒。
+
+仅调整接口的列出顺序可以复用历史库。增删接口、改别名、改方法或路径时请使用新的 `--history`。单接口模式继续使用原来的 `stream` 字段和历史格式。若各接口需要不同的阈值、时间窗或通知渠道，请分开监控。
+
 ## 从告警追到一条请求
 
 本节功能需使用最新源码构建，v0.6.0 下载包不包含这些改动。`stream.triage` 在告警或证据不足时提供三项本地判断。`known` 汇总已观察到的事实，`unknown` 说明这些证据还不能回答什么，`next_check` 给出下一项只读检查。可在 JSON、看板的最近检查和历史详情中查看。生成这些建议无需密钥，不会主动读取其他文件或发起网络请求。已配置的通知会附上核查建议。
@@ -116,6 +165,10 @@ The five-minute default window ends at the last UTC minute boundary. P95 uses an
 Each batch commits its cursor and histogram together. A partial line, unread backlog, malformed input or missing recent evidence prevents a healthy verdict. A detected archive gap produces a persistent integrity alert, suppresses regular verdicts and bypasses normal cooldown once. Preserve the files, reconcile with an independent source and start a fresh history after review. Truncation may destroy unread bytes. Normal restart deduplication cannot guarantee exactly-once external delivery across crashes.
 
 ### Source changes after v0.6.0
+
+For [multiple routes in a single pass](#同一份日志监控多个接口), replace `--method` and `--route` with `--cri-routes 'checkout=POST /checkout,pay=POST /pay,search=GET /search'` in a source build. Use 2–8 distinct non-sensitive labels and exact method/path pairs for one service. Each batch advances a single cursor and all histograms atomically. Routes share the window, threshold, limits and process model budget. Rates, alerts, cooldowns and recoveries are independent. One archive gap generates a single shared warning. Reordering is safe. Changing the route set or labels requires a fresh history.
+
+Read each `cri_routes` entry for its status and metrics. In the example, checkout has 20% slow requests, pay has 10% HTTP 5xx responses and search is idle. The group status is `alert`. The missing search sample still causes `--once` to exit with status 1. The dashboard supports label search and per-route details.
 
 When the last closed minute contains only validated requests for other methods or routes, `stream.state=idle` and `status=incomplete`. The optional `other_requests` count saturates at 20 million per minute. These requests cannot trigger recovery, change target metrics or notify a channel. Silence alone does not establish that logging stopped. Back up the history before upgrading if a downgrade is planned.
 

@@ -16,13 +16,15 @@ import (
 )
 
 type streamConfig struct {
+	routes               []streamRoute
 	follow               bool
 	prefix, order        string
 	maxBytes, maxBatches int
 }
 
 func (s *streamConfig) bind(fs *flag.FlagSet) {
-	fs.BoolVar(&s.follow, "cri-follow", false, "增量监控单条 CRI 路由，检查点与分钟统计保存到 --history，默认每 5 秒读取")
+	fs.BoolVar(&s.follow, "cri-follow", false, "增量监控 CRI 路由，检查点与分钟统计保存到 --history，默认每 5 秒读取")
+	fs.Func("cri-routes", "同一日志的 2 至 8 个接口，例如 'checkout=POST /checkout,pay=POST /pay'，仅非敏感别名会写入报告", s.setRoutes)
 	singleString(fs, &s.prefix, "archive-prefix", "增量监控的同目录归档前缀，后接正整数")
 	singleString(fs, &s.order, "archive-order", "归档从旧到新的编号方向 asc 或 desc，默认 asc")
 	fs.IntVar(&s.maxBytes, "max-bytes", 1<<20, "增量监控单批字节上限，最多 8 MiB")
@@ -31,9 +33,9 @@ func (s *streamConfig) bind(fs *flag.FlagSet) {
 
 func (c *monitorConfig) configureStream(fs *flag.FlagSet) error {
 	s := &c.stream
-	usage := errors.New("--cri-follow 需要 --live、--cri-file、--history、--archive-prefix、--method、--route 和 --api-p95-ms，请检查增量参数")
+	usage := errors.New("--cri-follow 需要 --live、--cri-file、--history、--archive-prefix、--api-p95-ms 和路由（--method 配合 --route，或 --cri-routes），请检查增量参数")
 	if !s.follow {
-		if hasFlag(fs, "archive-prefix", "archive-order", "max-bytes", "max-batches") {
+		if hasFlag(fs, "cri-routes", "archive-prefix", "archive-order", "max-bytes", "max-batches") {
 			return usage
 		}
 		return nil
@@ -41,7 +43,14 @@ func (c *monitorConfig) configureStream(fs *flag.FlagSet) error {
 	if s.order == "" {
 		s.order = "asc"
 	}
-	if c.demo || c.cri == "" || c.history == "" || c.method == "" || c.route == "" || c.apiP95MS == 0 ||
+	if len(s.routes) == 0 {
+		if c.method == "" || c.route == "" {
+			return usage
+		}
+	} else if hasFlag(fs, "method", "route") {
+		return usage
+	}
+	if c.demo || c.cri == "" || c.history == "" || c.apiP95MS == 0 ||
 		!logcursor.ValidArchivePrefix(s.prefix) || s.order != "asc" && s.order != "desc" ||
 		s.maxBytes < 1 || s.maxBytes > 8<<20 || s.maxBatches < 1 || s.maxBatches > maxTailBatches ||
 		hasFlag(fs, "sources") {
@@ -76,6 +85,7 @@ func (s streamConfig) scope(path string) string {
 }
 
 type streamView struct {
+	RecoveryAfter *time.Time    `json:"recovery_after,omitempty"`
 	OtherRequests int           `json:"other_requests,omitempty"`
 	Triage        *streamTriage `json:"triage,omitempty"`
 	State         string        `json:"state"`
@@ -94,21 +104,32 @@ type streamView struct {
 }
 
 func (m *monitor) streamRound(ctx context.Context, end time.Time) ([]sourceSample, []string, *streamView) {
+	store, v := m.readStream(ctx, end)
+	return m.cfg.streamSample(end, &store.window, v)
+}
+
+// All routes share this one reader, transaction boundary and catch-up budget.
+func (m *monitor) readStream(ctx context.Context, end time.Time) (*streamStore, streamView) {
 	c, cfg := m.cfg, m.cfg.stream
-	v := &streamView{State: "unavailable", WindowMinutes: int(c.window / time.Minute), ThresholdMS: c.apiP95MS}
-	missing := []string{"cri"}
+	v := streamView{State: "unavailable", WindowMinutes: int(c.window / time.Minute), ThresholdMS: c.apiP95MS}
 	store := &streamStore{db: m.journal.db}
 	cursor := logcursor.Options{
 		Path: c.cri, MaxBytes: cfg.maxBytes, Scope: c.criScope() + c.outcomes.scope,
 		ArchivePrefix: cfg.prefix, ArchiveOrder: cfg.order, Session: &m.session, Store: store,
 	}
-	opts := outcomes.CRIOptions{Options: outcomes.Options{Service: c.service, Mapping: c.outcomes.mapping},
-		Method: c.method, Route: c.route, RequestMessage: c.criMessage, Batch: true}
+	opts := c.batchOptions()
+	if len(cfg.routes) > 0 {
+		store.windows = make([]outcomes.CRIWindow, len(cfg.routes))
+	}
 	for i := 0; i < cfg.maxBatches; i++ {
 		var batch logcursor.Batch
 		err := logcursor.Consume(ctx, cursor, func(b logcursor.Batch) error {
 			batch = b
-			return store.window.Add(ctx, bytes.NewReader(b.Data), opts, end, c.window)
+			reader := bytes.NewReader(b.Data)
+			if len(store.windows) > 0 {
+				return outcomes.AddCRIRoutes(ctx, reader, opts, store.windows, end, c.window)
+			}
+			return store.window.Add(ctx, reader, opts[0], end, c.window)
 		})
 		// Truncation can be visible even when the replacement is malformed.
 		// Record that observation without committing the invalid batch.
@@ -116,7 +137,7 @@ func (m *monitor) streamRound(ctx context.Context, end time.Time) ([]sourceSampl
 			v.HistoryGap, v.GapReason = true, batch.HistoryGap
 		}
 		if err != nil {
-			return nil, missing, v
+			return store, v
 		}
 		v.BacklogBytes, v.PendingFiles = batch.SnapshotBytes-batch.End, batch.PendingFiles
 		if batch.More || batch.PendingFiles > 0 {
@@ -124,21 +145,32 @@ func (m *monitor) streamRound(ctx context.Context, end time.Time) ([]sourceSampl
 				continue
 			}
 			v.State = "catching_up"
-			return nil, missing, v
+			return store, v
 		}
 		if batch.Partial {
 			v.State = "partial"
-			return nil, missing, v
+			return store, v
 		}
 		break
 	}
-	v.OtherRequests = store.window.OtherRequests(end)
-	latest, _ := store.window.Summary(end, time.Minute, c.apiP95MS)
+	v.State = "ready"
+	return store, v
+}
+
+func (c monitorConfig) streamSample(end time.Time, window *outcomes.CRIWindow, view streamView) ([]sourceSample, []string, *streamView) {
+	v := &view
+	missing := []string{"cri"}
+	if v.State != "ready" {
+		return nil, missing, v
+	}
+
+	v.OtherRequests = window.OtherRequests(end)
+	latest, _ := window.Summary(end, time.Minute, c.apiP95MS)
 	if latest.Matched == 0 && v.OtherRequests > 0 {
 		v.State = "idle"
 		return nil, missing, v
 	}
-	result, slow := store.window.Summary(end, c.window, c.apiP95MS)
+	result, slow := window.Summary(end, c.window, c.apiP95MS)
 	if latest.Matched == 0 {
 		v.State = "stale"
 		if result.Matched == 0 {
@@ -175,11 +207,19 @@ func (e *incident) applyStreamState(last incident) {
 		// Reopening the same file after an interruption can return the
 		// original cached window. Require a newer closed minute before
 		// announcing recovery, even after a process restart.
-		if e.Status == "ok" && last.Status == "incomplete" && last.Stream != nil &&
-			last.Stream.State == "unavailable" && len(e.Samples) == 1 &&
-			!e.Samples[0].End.After(last.At) {
-			e.Status, e.Stream.State = "incomplete", "stale"
-			e.Samples, e.Missing = nil, []string{"cri"}
+		if last.Status == "incomplete" && last.Stream != nil {
+			after := last.Stream.RecoveryAfter
+			if last.Stream.State == "unavailable" {
+				after = &last.At
+			}
+			if after != nil && (len(e.Samples) == 0 || !e.Samples[0].End.After(*after)) {
+				// A sibling may persist this state while this route is unchanged.
+				e.Stream.RecoveryAfter = after
+				if e.Status == "ok" {
+					e.Status, e.Stream.State = "incomplete", "stale"
+					e.Samples, e.Missing = nil, []string{"cri"}
+				}
+			}
 		}
 		return
 	}

@@ -174,6 +174,11 @@ const gapReasons = {
   partial_archive: "归档末行不完整"
 };
 
+function streamRate(n, matched) {
+  const pct = n * 100 / matched;
+  return pct > 0 && pct < 0.01 ? "<0.01%" : pct.toFixed(2) + "%";
+}
+
 function streamBlock(s, heading) {
   const panel = node("section", null, "stream");
   const title = node("div", null, "line");
@@ -201,8 +206,7 @@ function streamBlock(s, heading) {
   }
   function share(name, n) {
     if (!valid || !count(n) || n > s.matched) return metric(name, "—");
-    const pct = n * 100 / s.matched;
-    metric(name, n, pct > 0 && pct < 0.01 ? "<0.01%" : pct.toFixed(2) + "%");
+    metric(name, n, streamRate(n, s.matched));
   }
   metric("匹配请求", valid ? s.matched : "—");
   metric("P95", valid && count(s.p95_ms) ? s.p95_ms + " ms" : "—");
@@ -237,13 +241,86 @@ function streamBlock(s, heading) {
   return panel;
 }
 
+function routesOf(record) {
+  return Array.isArray(record?.cri_routes) ? record.cri_routes.filter(r => r && typeof r === "object") : [];
+}
+
+function routeName(route) {
+  return typeof route.route_label === "string" && route.route_label.trim() ? route.route_label : "未命名接口";
+}
+
+// Prefer the child that changed. A service can stay in alert while a
+// different endpoint fails or recovers.
+function focusRoute(routes, term = "", status = "") {
+  const filtered = routes.filter(r => !status || r.status === status);
+  const named = filtered.filter(r => routeName(r).toLowerCase().includes(term));
+  if (named.length) routes = named;
+  else if (filtered.length) routes = filtered;
+  return routes.find(r => r.changed && r.status === "alert") || routes.find(r => r.changed) ||
+    routes.find(r => r.status === "alert") || routes.find(r => r.status === "incomplete") || routes[0];
+}
+
+function routeHint(routes, term, status) {
+  const focus = focusRoute(routes, term, status);
+  const others = routes.filter(r => r !== focus && r.changed).length;
+  return routeName(focus) + " · " + label(states, focus.status) + (others ? " · 另有 " + others + " 个接口变化" : "");
+}
+
+function routePanels(record, routes, heading, previous) {
+  const group = node("div", null, "cri-routes");
+  const focus = previous ? focusRoute(routes) : focusRoute(routes, query.value?.trim().toLowerCase(), statusFilter.value);
+  const compact = previous && globalThis.matchMedia?.("(max-width: 680px)").matches;
+  const prior = new Map();
+  // Refresh only the data. Preserve the operator's open and closed rows.
+  for (const row of previous?.querySelectorAll(".cri-route") || []) prior.set(row.dataset.route, row.open);
+  for (const route of routes) {
+    const name = routeName(route);
+    const row = node("details", null, "cri-route");
+    row.dataset.route = name;
+    row.open = prior.get(name) ?? (!compact && route === focus);
+    const summary = node("summary");
+    summary.append(node("strong", name), state(route.status));
+    const s = route.stream;
+    const hasSample = s?.state === "ready" && !s.history_gap && Number.isSafeInteger(s.matched) && s.matched > 0;
+    const shared = s?.history_gap || s?.state === "history_gap";
+    const notice = shared ? record.notify_status : route.notify_status;
+    let metric = s ? label(streamStates, shared ? "history_gap" : s.state) : "缺少采样";
+    if (hasSample && Number.isSafeInteger(s.p95_ms) && s.p95_ms >= 0) metric = s.matched + " 次 · P95 " + s.p95_ms + " ms";
+    if (hasSample && Number.isSafeInteger(s.errors_5xx) && s.errors_5xx > 0 && s.errors_5xx <= s.matched) {
+      metric += " · 5xx " + streamRate(s.errors_5xx, s.matched);
+    }
+    summary.append(node("span", metric, "muted"),
+      node("span", (shared ? "共享通知 " : "通知 ") + label(notifyStates, notice), notice === "failed" ? "alert" : "muted"),
+      node("span", "详情", "toggle"));
+    if (Array.isArray(route.signals) && route.signals.length) {
+      summary.append(node("span", route.signals.join("、"), "route-signals"));
+    }
+    row.append(summary);
+    if (route.pending) row.append(node("p", "仍在冷却期，已暂缓处理。", "missing"));
+    if (s) row.append(streamBlock(s, heading));
+    else row.append(node("p", "没有可用的采样指标。", "muted"));
+    if (route.ai) row.append(findingBlock("AI 排查顺序", [route.ai]));
+    group.append(row);
+  }
+  return group;
+}
+
 function showLatest(latest) {
   const bar = byID("latest");
   const summary = bar.querySelector("summary");
   const evidence = byID("evidence");
   const stream = byID("stream");
-  stream.replaceChildren();
-  if (latest?.stream) stream.append(streamBlock(latest.stream, "h2"));
+  const routes = routesOf(latest);
+  if (routes.length) {
+    const active = document.activeElement?.closest("#stream .cri-route")?.dataset.route;
+    const group = routePanels(latest, routes, "h2", stream);
+    stream.replaceChildren(group);
+    if (active) {
+      const selected = [...group.children].find(row => row.dataset.route === active);
+      selected?.querySelector("summary").focus({preventScroll: true});
+    }
+  } else if (latest?.stream) stream.replaceChildren(streamBlock(latest.stream, "h2"));
+  else stream.replaceChildren();
   bar.hidden = !latest;
   summary.replaceChildren();
   evidence.replaceChildren();
@@ -251,7 +328,11 @@ function showLatest(latest) {
   summary.append(node("strong", "最近检查"), state(latest.status), node("span", latest.service),
     instant(latest.at), node("span", "本轮采样", "toggle"));
   showSignals(evidence, latest);
-  evidence.append(sampleBlock(latest.samples || []));
+  if (routes.length) {
+    for (const route of routes) {
+      evidence.append(node("strong", routeName(route)), sampleBlock(route.samples || []));
+    }
+  } else evidence.append(sampleBlock(latest.samples || []));
 }
 
 function showSignals(container, record) {
@@ -365,7 +446,9 @@ function showDetail(record) {
   detail.append(title, meta, summary);
   if (record.pending) detail.append(node("p", "事件发生时仍在冷却期，已暂缓处理。", "missing"));
   showSignals(detail, record);
-  if (record.stream) detail.append(streamBlock(record.stream, "h3"));
+  const routes = routesOf(record);
+  if (routes.length) detail.append(routePanels(record, routes, "h3"));
+  else if (record.stream) detail.append(streamBlock(record.stream, "h3"));
   if (record.ai) {
     const ranking = node("section", null, "ranking");
     ranking.append(node("h3", "AI 排查顺序"), node("p", "优先核实　" + record.ai.hypothesis));
@@ -376,19 +459,25 @@ function showDetail(record) {
     if (record.usage) ranking.append(node("small", "模型用量　" + record.usage.total_tokens + " 个词元"));
     detail.append(ranking);
   }
-  detail.append(findingBlock("规则分析", record.findings || []));
-  detail.append(sampleBlock(record.samples || []));
+  if (!routes.length || record.findings?.length) detail.append(findingBlock("规则分析", record.findings || []));
+  if (!routes.length || record.samples?.length) detail.append(sampleBlock(record.samples || []));
   const back = node("button", "返回事件列表");
   back.addEventListener("click", () => events.querySelector('[aria-current="true"]').focus());
   detail.append(back);
+}
+
+function matchesEvent(row, term, status) {
+  const general = [row.service, row.id].some(text => text.toLowerCase().includes(term));
+  if (general && (!status || row.status === status)) return true;
+  return routesOf(row).some(route => (!status || route.status === status) &&
+    (general || routeName(route).toLowerCase().includes(term)));
 }
 
 function render() {
   const term = query.value.trim().toLowerCase();
   const rows = historyRows.filter(row =>
     (!source.value || row.sources?.includes(source.value)) &&
-    (!statusFilter.value || row.status === statusFilter.value) &&
-    [row.service, row.id].some(text => text.toLowerCase().includes(term))
+    matchesEvent(row, term, statusFilter.value)
   );
   const current = rows.find(row => row.id === selectedID) || rows[0];
   selectedID = current?.id;
@@ -411,7 +500,9 @@ function render() {
     const meta = node("span", null, "meta");
     meta.append(node("time", at.slice(11, 19)), node("span", sourceNames(row.sources)));
     button.append(line, meta);
-    const hint = row.signals?.[0] || (row.missing?.length && "缺少 " + sourceNames(row.missing));
+    const routes = routesOf(row);
+    const hint = routes.length ? routeHint(routes, term, statusFilter.value) :
+      row.signals?.[0] || (row.missing?.length && "缺少 " + sourceNames(row.missing));
     if (hint) button.append(node("span", hint, "hint"));
     if (row === current) button.setAttribute("aria-current", "true");
     button.addEventListener("click", () => {
@@ -458,6 +549,9 @@ async function load(background = false) {
     }
     if (selectedID === historyRows[0]?.id) selectedID = undefined;
     historyRows = data.incidents;
+    const searchHint = historyRows.some(row => routesOf(row).length) ? "搜索服务、接口别名或事件 ID" : "搜索服务或事件 ID";
+    query.placeholder = searchHint;
+    query.setAttribute("aria-label", searchHint);
     const filter = source.value;
     source.length = 1;
     for (const key of new Set(historyRows.flatMap(row => row.sources || []))) {
@@ -486,6 +580,6 @@ reset.addEventListener("click", () => {
 });
 refresh.addEventListener("click", () => load());
 setInterval(() => {
-  if (!document.hidden && !events.contains(document.activeElement) && !byID("trend").contains(document.activeElement)) load(true);
+  if (!document.hidden && !events.contains(document.activeElement) && !document.activeElement?.closest("#detail .cri-route, #trend")) load(true);
 }, 5000);
 load();
