@@ -59,7 +59,11 @@ func (m *monitor) observations(samples []sourceSample) (History, error) {
 	h := History{}
 	for _, s := range samples {
 		if s.Source == "cri" {
-			h = append(h, Observation{Tool: "cri", Values: s.Metrics, Signals: criSignals(s.Metrics, m.cfg.apiP95MS)})
+			threshold := m.cfg.apiP95MS
+			if m.cfg.stream.follow && s.Metrics["matched"] < m.cfg.stream.minRequests {
+				threshold = 0
+			}
+			h = append(h, Observation{Tool: "cri", Values: s.Metrics, Signals: criSignals(s.Metrics, threshold)})
 			continue
 		}
 		if s.Source == "outcomes" {
@@ -100,7 +104,7 @@ func (m *monitor) summarize(at time.Time, samples []sourceSample, missing []stri
 		// Request-only CRI monitors check HTTP status and latency. A valid
 		// sample has no business verdict by design. Read failures remain missing.
 		needsOutcome := o.Tool == "outcomes" || o.Tool == "cri" && m.cfg.criMessage == ""
-		if needsOutcome && o.Values["decidable"] == 0 {
+		if needsOutcome && o.Values["decidable"] == 0 && !slices.Contains(e.Missing, o.Tool) {
 			e.Missing = append(e.Missing, o.Tool)
 		}
 	}
@@ -162,6 +166,12 @@ func (m *monitor) evaluateRound(ctx context.Context, at time.Time, samples []sou
 	if err != nil {
 		return e, err
 	}
+	if stream != nil {
+		points := stream.minutes
+		stream.minutes = nil
+		points = finalizeTrend(points, []*streamView{stream})
+		return e, m.journal.recordWithTrend(e, points)
+	}
 	return e, m.journal.record(e)
 }
 
@@ -185,9 +195,13 @@ func (m *monitor) transition(ctx context.Context, at time.Time, samples []source
 	e.Changed = e.Status != "ok" && (e.Status != last.Status || !slices.Equal(e.Signals, last.Signals) || !slices.Equal(e.Missing, last.Missing))
 	// A read failure during a partial batch changes the recovery evidence
 	// required across restarts, even though both rounds are incomplete.
-	if stream != nil && last.Stream != nil && last.Stream.State != stream.State &&
-		(stream.State == "unavailable" || stream.State == "idle" || last.Stream.State == "idle") {
-		e.Changed = true
+	if stream != nil && last.Stream != nil {
+		stateChange := last.Stream.State != stream.State && (stream.State == "unavailable" || stream.State == "idle" || last.Stream.State == "idle")
+		// Unknown business outcomes may still be incomplete after reaching
+		// the latency minimum. Do not silently suppress that separate warning.
+		if stateChange || e.Status == "incomplete" && stream.smallSample() != last.Stream.smallSample() {
+			e.Changed = true
+		}
 	}
 	e.LastAlert = last.LastAlert
 	if m.cfg.ai {
@@ -204,10 +218,10 @@ func (m *monitor) transition(ctx context.Context, at time.Time, samples []source
 	if active {
 		e.OpenNotice = last.OpenNotice
 	}
-	// Traffic on another route cannot close an incident. Record the idle
-	// transition locally without consuming cooldown, budget or a webhook.
-	idle := stream != nil && stream.State == "idle"
-	if active && last.Pending && !idle {
+	// Idle or insufficient traffic cannot close an incident. Save it
+	// locally without consuming cooldown, budget or a webhook.
+	quiet := stream != nil && (stream.State == "idle" || stream.smallSample() && e.Status == "incomplete")
+	if active && last.Pending && !quiet {
 		if cooled {
 			e.Changed = true
 		} else {
@@ -221,8 +235,8 @@ func (m *monitor) transition(ctx context.Context, at time.Time, samples []source
 			return e, err
 		}
 		e.ID = hex.EncodeToString(id[:])
-		if idle || active && !cooled {
-			e.Pending = !idle
+		if quiet || active && !cooled {
+			e.Pending = !quiet
 		} else if label == "" || !e.hasGap() {
 			if e.Status == "alert" && m.cfg.ai && !e.hasGap() {
 				m.rank(ctx, &e)

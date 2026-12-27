@@ -132,7 +132,12 @@ func (m *monitor) evaluateRoutes(ctx context.Context, end, at time.Time, windows
 	if ctx.Err() != nil {
 		return group, ctx.Err()
 	}
-	return group, m.journal.record(group)
+	points := m.cfg.streamMinutes(end, windows, view.State)
+	views := make([]*streamView, len(group.CRIRoutes))
+	for i := range views {
+		views[i] = group.CRIRoutes[i].Stream
+	}
+	return group, m.journal.recordWithTrend(group, finalizeTrend(points, views))
 }
 
 func (group *incident) includeRoute(e incident) {

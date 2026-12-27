@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- [CRI 分钟趋势](docs/cri-follow.md#看最近-60-分钟的接口趋势)独立保存最近一小时的采样。`--cri-min-requests` 可为 P95 告警和恢复设置最低请求量。The dashboard retains minute-level route trends across restarts. An optional minimum sample count guards latency decisions without muting HTTP 5xx alerts.
+
 - [多接口监控](docs/cri-follow.md#同一份日志监控多个接口)用 `--cri-routes` 一次读取同一服务的日志，分别统计和告警。Monitor 2–8 CRI routes in one pass, with independent alerts and a shared checkpoint.
 
 - [CRI 增量监控](docs/cri-follow.md)区分目标接口空闲和缺少日志证据，告警附带本地只读核查建议。`explain-trace` 可从脱敏调用记录中找出最长的未覆盖时段。

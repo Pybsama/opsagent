@@ -16,6 +16,7 @@ import (
 )
 
 type streamConfig struct {
+	minRequests          int
 	routes               []streamRoute
 	follow               bool
 	prefix, order        string
@@ -24,6 +25,7 @@ type streamConfig struct {
 
 func (s *streamConfig) bind(fs *flag.FlagSet) {
 	fs.BoolVar(&s.follow, "cri-follow", false, "增量监控 CRI 路由，检查点与分钟统计保存到 --history，默认每 5 秒读取")
+	fs.IntVar(&s.minRequests, "cri-min-requests", 1, "每个滚动窗口评估 P95 告警与恢复所需的最少匹配请求数，1 至 20000000，不影响 5xx 或业务失败告警")
 	fs.Func("cri-routes", "同一日志的 2 至 8 个接口，例如 'checkout=POST /checkout,pay=POST /pay'，仅非敏感别名会写入报告", s.setRoutes)
 	singleString(fs, &s.prefix, "archive-prefix", "增量监控的同目录归档前缀，后接正整数")
 	singleString(fs, &s.order, "archive-order", "归档从旧到新的编号方向 asc 或 desc，默认 asc")
@@ -35,13 +37,16 @@ func (c *monitorConfig) configureStream(fs *flag.FlagSet) error {
 	s := &c.stream
 	usage := errors.New("--cri-follow 需要 --live、--cri-file、--history、--archive-prefix、--api-p95-ms 和路由（--method 配合 --route，或 --cri-routes），请检查增量参数")
 	if !s.follow {
-		if hasFlag(fs, "cri-routes", "archive-prefix", "archive-order", "max-bytes", "max-batches") {
+		if hasFlag(fs, "cri-min-requests", "cri-routes", "archive-prefix", "archive-order", "max-bytes", "max-batches") {
 			return usage
 		}
 		return nil
 	}
 	if s.order == "" {
 		s.order = "asc"
+	}
+	if s.minRequests < 1 || s.minRequests > 20_000_000 {
+		return errors.New("--cri-min-requests 必须在 1 至 20000000 之间")
 	}
 	if len(s.routes) == 0 {
 		if c.method == "" || c.route == "" {
@@ -81,10 +86,16 @@ func (s streamConfig) scope(path string) string {
 	if !s.follow {
 		return ""
 	}
+	if s.minRequests > 1 {
+		path += fmt.Sprintf("\x00min=%d", s.minRequests)
+	}
 	return fmt.Sprintf("/follow-v1=%x", sha256.Sum256([]byte(path+"\x00"+s.prefix+"\x00"+s.order)))
 }
 
 type streamView struct {
+	MinRequests int                 `json:"min_requests,omitempty"`
+	minutes     []streamMinutePoint // consumed before the incident is published
+
 	RecoveryAfter *time.Time    `json:"recovery_after,omitempty"`
 	OtherRequests int           `json:"other_requests,omitempty"`
 	Triage        *streamTriage `json:"triage,omitempty"`
@@ -105,13 +116,18 @@ type streamView struct {
 
 func (m *monitor) streamRound(ctx context.Context, end time.Time) ([]sourceSample, []string, *streamView) {
 	store, v := m.readStream(ctx, end)
-	return m.cfg.streamSample(end, &store.window, v)
+	samples, missing, view := m.cfg.streamSample(end, &store.window, v)
+	view.minutes = m.cfg.streamMinutes(end, []outcomes.CRIWindow{store.window}, v.State)
+	return samples, missing, view
 }
 
 // All routes share this one reader, transaction boundary and catch-up budget.
 func (m *monitor) readStream(ctx context.Context, end time.Time) (*streamStore, streamView) {
 	c, cfg := m.cfg, m.cfg.stream
 	v := streamView{State: "unavailable", WindowMinutes: int(c.window / time.Minute), ThresholdMS: c.apiP95MS}
+	if cfg.minRequests > 1 {
+		v.MinRequests = cfg.minRequests
+	}
 	store := &streamStore{db: m.journal.db}
 	cursor := logcursor.Options{
 		Path: c.cri, MaxBytes: cfg.maxBytes, Scope: c.criScope() + c.outcomes.scope,
@@ -187,7 +203,14 @@ func (c monitorConfig) streamSample(end time.Time, window *outcomes.CRIWindow, v
 	}
 	s := sourceSample{Service: c.service, Source: "cri", Start: end.Add(-c.window), End: end,
 		Metrics: criReport{CRIResult: result}.metrics()}
+	if v.smallSample() {
+		return []sourceSample{s}, missing, v
+	}
 	return []sourceSample{s}, nil, v
+}
+
+func (v *streamView) smallSample() bool {
+	return v != nil && v.State == "ready" && v.Matched > 0 && v.Matched < v.MinRequests
 }
 
 func (e incident) hasGap() bool {
@@ -241,6 +264,10 @@ func (v streamView) message() string {
 		}
 		return "\n暂无完整窗口，请核对日志写入和读取进度。"
 	}
+	note := ""
+	if v.smallSample() {
+		note = fmt.Sprintf("。样本不足 %d 条，暂不判断 P95 告警或恢复", v.MinRequests)
+	}
 	return fmt.Sprintf("\n%d 分钟内 %d 次请求，P95 %d ms，达到 %d ms 的 %d 次，5xx 占 %.2f%%",
-		v.WindowMinutes, v.Matched, v.P95MS, v.ThresholdMS, v.Slow, 100*float64(v.Errors)/float64(v.Matched))
+		v.WindowMinutes, v.Matched, v.P95MS, v.ThresholdMS, v.Slow, 100*float64(v.Errors)/float64(v.Matched)) + note
 }
