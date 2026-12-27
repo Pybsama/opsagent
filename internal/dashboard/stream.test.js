@@ -68,3 +68,38 @@ test("a missing count, a tiny positive rate and an unrecognized gap stay distinc
   assert.match(text, /原因未知.*耗时 ≥ 2100 ms — HTTP 5xx 1 <0.01%/);
   assert.doesNotMatch(text, /<img/);
 });
+
+test("other requests imply activity in the file, never a verdict about this endpoint", () => {
+  const idle = {...stream, state: "idle", other_requests: 17};
+  dashboard.showLatest({stream: idle});
+  dashboard.showDetail({stream: idle});
+  for (const id of ["stream", "detail"]) {
+    const text = getElementById(id).textContent;
+    assert.match(text, /最近完整分钟未见本接口请求.*P95 —.*同文件其他请求 17 条/);
+    assert.doesNotMatch(text, /%|已追平|正常|故障|中断/);
+  }
+  for (const state of ["stale", "empty"]) {
+    dashboard.showLatest({stream: {...stream, state, other_requests: 0}});
+    assert.match(getElementById("stream").textContent, /其他请求 0 条.*无法判断日志是否中断/);
+  }
+});
+
+test("latest and history render read-only triage as text, including long unbroken values", () => {
+  const known = "<img src=x onerror=alert(1)>" + "a".repeat(2048);
+  const triage = {known, unknown: "数据库耗时待查", next_check: "核对连接等待时间"};
+  dashboard.showLatest({stream: {...stream, triage}});
+  dashboard.showDetail({stream: {...stream, triage}});
+  for (const id of ["stream", "detail"]) {
+    const text = getElementById(id).textContent;
+    assert.ok(text.includes("已知 " + known + " 待确认 数据库耗时待查 下一项只读核查 核对连接等待时间"));
+  }
+});
+
+test("partial triage skips invalid fields and legacy records clear previous notes", () => {
+  dashboard.showLatest({stream: {...stream, triage: {known: " ", unknown: [], next_check: "核对归档"}}});
+  const latest = getElementById("stream");
+  assert.match(latest.textContent, /下一项只读核查 核对归档/);
+  assert.doesNotMatch(latest.textContent, /已知|待确认/);
+  dashboard.showLatest({stream});
+  assert.doesNotMatch(latest.textContent, /只读核查|其他请求|undefined|NaN/);
+});

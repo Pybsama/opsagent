@@ -32,6 +32,7 @@ type criMinute struct {
 	Success, Failure, Cancelled, Unknown int
 	Errors5xx, HTTP200Failures, Stderr   int
 	MS                                   map[int32]int
+	Others                               int `json:"others,omitempty"`
 }
 
 func (m *criMinute) count() int {
@@ -59,7 +60,7 @@ func windowBounds(end time.Time, width time.Duration) bool {
 // Add validates a complete batch with Batch=true and zero End and Duration.
 // The UTC window is [end-width,end), aligned to whole minutes. Late records
 // in the window count, older ones expire even on empty polls. The open minute
-// is saved until it closes. Later timestamps fail the batch. On error the
+// is saved until it closes. Later matches fail the batch. On error the
 // window is unchanged. Limits: 20 million matches and 262144 bins in memory.
 func (w *CRIWindow) Add(ctx context.Context, input io.Reader, opts CRIOptions, end time.Time, width time.Duration) error {
 	end = end.UTC()
@@ -71,20 +72,34 @@ func (w *CRIWindow) Add(ctx context.Context, input io.Reader, opts CRIOptions, e
 	}
 	start, future := end.Add(-width), end.Add(time.Minute)
 	next := make(map[int64]*criMinute)
-	parse := func(line []byte) (record, bool, error) {
-		r, match, err := opts.parseCRI(line)
-		if match && !r.at.Before(future) {
-			return record{}, false, errors.New("CRI event beyond current minute")
-		}
-		return r, match && !r.at.Before(start), err
-	}
-	_, err := opts.Options.read(ctx, input, true, parse, func(r record) {
-		k := r.at.Truncate(time.Minute).Unix()
+	bucket := func(at time.Time) *criMinute {
+		k := at.Truncate(time.Minute).Unix()
 		m := next[k]
 		if m == nil {
 			m = &criMinute{MS: make(map[int32]int)}
 			next[k] = m
 		}
+		return m
+	}
+	parse := func(line []byte) (record, bool, error) {
+		r, match, err := opts.parseCRI(line)
+		// Plain text and unrelated mixed messages have no request status.
+		if err != nil || r.status == 0 || r.at.Before(start) {
+			return record{}, false, err
+		}
+		if !match {
+			if r.at.Before(future) {
+				bucket(r.at).Others++
+			}
+			return record{}, false, nil
+		}
+		if !r.at.Before(future) {
+			return record{}, false, errors.New("CRI event beyond current minute")
+		}
+		return r, true, nil
+	}
+	_, err := opts.Options.read(ctx, input, true, parse, func(r record) {
+		m := bucket(r.at)
 		m.MS[r.ms]++
 		if r.stderr {
 			m.Stderr++
@@ -116,10 +131,14 @@ func (w *CRIWindow) Add(ctx context.Context, input io.Reader, opts CRIOptions, e
 			continue
 		}
 		if k >= future.Unix() {
+			if old.count() == 0 {
+				continue // Ignore clock skew on unrelated requests.
+			}
 			return errCRIWindow
 		}
 		if m := next[k]; m != nil {
 			m.merge(old)
+			m.Others = min(maxWindowRequests, m.Others+old.Others)
 		} else {
 			next[k] = old
 		}
@@ -137,6 +156,19 @@ func (w *CRIWindow) Add(ctx context.Context, input io.Reader, opts CRIOptions, e
 	}
 	w.minutes = next
 	return nil
+}
+
+// OtherRequests returns the number of validated requests for other methods
+// or routes in [end-1m, end). The end must be minute-aligned. This separate
+// traffic indicator saturates at 20 million per minute. Earlier checkpoints
+// have no such evidence and return zero until new observations arrive.
+func (w *CRIWindow) OtherRequests(end time.Time) int {
+	if windowBounds(end.UTC(), time.Minute) {
+		if m := w.minutes[end.Add(-time.Minute).Unix()]; m != nil {
+			return m.Others
+		}
+	}
+	return 0
 }
 
 // Summary queries a retained interval without changing the window. Lines counts
@@ -201,19 +233,15 @@ func (w *CRIWindow) UnmarshalJSON(data []byte) error {
 	if len(data) > maxWindowBytes || json.Unmarshal(data, &next) != nil || next == nil || len(next) > 1441 {
 		return errCRIWindow
 	}
-	var first, last int64
+	const earliest, latest int64 = -62135596800, 253402300740 // first and last UTC minutes of years 1–9999
+	first, last := latest, earliest
 	total, bins := 0, 0
 	for k, m := range next {
-		if m == nil || k%60 != 0 || k < -62135596800 || k > 253402300740 {
+		if m == nil || k%60 != 0 || k < earliest || k > latest {
 			return errCRIWindow
 		}
-		if total == 0 || k < first {
-			first = k
-		}
-		if total == 0 || k > last {
-			last = k
-		}
-		for _, v := range []int{m.Success, m.Failure, m.Cancelled, m.Unknown, m.Stderr, m.Errors5xx, m.HTTP200Failures} {
+		first, last = min(first, k), max(last, k)
+		for _, v := range []int{m.Success, m.Failure, m.Cancelled, m.Unknown, m.Stderr, m.Errors5xx, m.HTTP200Failures, m.Others} {
 			if v < 0 || v > maxWindowRequests {
 				return errCRIWindow
 			}
@@ -221,7 +249,7 @@ func (w *CRIWindow) UnmarshalJSON(data []byte) error {
 		n := m.count()
 		total += n
 		bins += len(m.MS)
-		if n == 0 || total > maxWindowRequests || bins > maxWindowBins || last-first > 86400 ||
+		if m.MS == nil || (n == 0 && m.Others == 0) || total > maxWindowRequests || bins > maxWindowBins || last-first > 86400 ||
 			m.Stderr > n || m.HTTP200Failures > m.Failure || m.Errors5xx+m.HTTP200Failures > n {
 			return errCRIWindow
 		}

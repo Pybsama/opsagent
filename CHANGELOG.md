@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- [CRI 增量监控](docs/cri-follow.md)区分目标接口空闲和缺少日志证据，告警附带本地只读核查建议。`explain-trace` 可从脱敏调用记录中找出最长的未覆盖时段。
+- CRI monitoring now reports other-route activity separately and offers read-only triage guidance. Use `explain-trace` to inspect uncovered time in a sanitized request timeline.
+
 ## v0.6.0
 
 **Growing CRI logs, rolling latency and gap alerts · 持续日志监控与完整性告警**

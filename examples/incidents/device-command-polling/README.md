@@ -16,6 +16,8 @@ go test -count=1 -v ./examples/incidents/device-command-polling
 
 [测试](diagnosis_test.go)依次调用公开的 Go SDK 和请求关联库，再用本例的轮询模型检验假设。也可以按下面两步单独检查工具输出。
 
+只想查一条请求的耗时，可以用 [`explain-trace`](../../../docs/cri-follow.md#从告警追到一条请求) 读取本目录的 `spans.jsonl`。先找出未覆盖的 800 ms 和 795 ms，再结合下文的应用记录验证这两段时间发生了什么。
+
 ## 1. 为什么没有告警？
 
 ```sh

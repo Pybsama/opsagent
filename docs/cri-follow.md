@@ -72,9 +72,30 @@ watch_orders --once
 | `ready` | 已追到读取时的快照末尾，最近完整分钟有匹配数据。请另看顶层 `status` 判断接口是否异常 |
 | `catching_up` | 本轮批数用完。`backlog_bytes` 仅指当前文件，`pending_files` 是后续待处理文件数 |
 | `partial` | 活动文件末行还没写完，保留已读完整行并等待下一轮 |
-| `empty` / `stale` | 窗口内无匹配数据，或最近完整分钟缺少新证据。低流量接口也可能出现，先核对请求量 |
+| `idle`（源码新增） | 最近完整分钟未见目标请求，但同一日志流有其他有效请求。先核对路由筛选和流量 |
+| `empty` / `stale` | 整个窗口没有目标请求，或仅有较早的目标样本。最近完整分钟也没有其他有效请求证据，无法判断是否停写 |
 | `unavailable` | 读取、解析、状态校验或保存失败。核对日志格式、权限、时间、单行及容量限制。修复后需有更新的完整分钟才能恢复 |
 | `history_gap` | 检测到[历史缺口风险](../examples/cri#轮转后续读与历史缺口)。即使积压归零也保留警告。数字只代表已读取的请求 |
+
+## 从告警追到一条请求
+
+本节功能需使用最新源码构建，v0.6.0 下载包不包含这些改动。`stream.triage` 在告警或证据不足时提供三项本地判断。`known` 汇总已观察到的事实，`unknown` 说明这些证据还不能回答什么，`next_check` 给出下一项只读检查。可在 JSON、看板的最近检查和历史详情中查看。生成这些建议无需密钥，不会主动读取其他文件或发起网络请求。已配置的通知会附上核查建议。
+
+**同一分钟，其他接口还有请求吗？** 假设只监控 `POST /checkout`，上一完整分钟只看见 17 条合法的 `GET /checkout`。结果为 `status=incomplete`、`stream.state=idle`、`stream.other_requests=17`。这 17 条即使全部返回 503，也不会计入目标接口的错误率。空闲期间保留之前的告警，不向群里发通知，不消耗模型预算或重置冷却计时。`--once` 仍以非零状态退出。必须重新看到目标请求，且可用窗口的指标正常，才能确认恢复。未追平、残行和历史缺口优先处理。
+
+仅计入同一日志流内通过请求校验、方法或路径不匹配的记录。混合日志还须匹配 `--cri-request-message`。启动输出和其他类型的消息不计入。`other_requests` 每分钟最多计到 2,000 万，没有正数证据时省略。旧检查点可读，无法补算已经读过的其他请求。新版写入额外计数后，旧程序可能无法读取该历史库。降级前请保留升级前的备份。
+
+**具体哪一步慢？** P95 是整个窗口的统计量，无法标识某一次请求。拿到同一窗口内获准使用的脱敏调用记录后，才可以单独分析一条链路。以下命令在源码仓库根目录运行，使用独立的[虚构案例](https://github.com/sky-bai/opsagent/tree/main/examples/incidents/device-command-polling)，与前面的 20 条请求没有关联。
+
+```sh
+go run ./cmd/opsagent explain-trace \
+  --file examples/incidents/device-command-polling/spans.jsonl \
+  --trace aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --service orders --json
+```
+
+`orders` 用时 1,640 ms。并行重叠时间只算一次，直接子调用共覆盖 30 ms，剩余 1,610 ms。`largest_gaps` 按时长列出最多三段未覆盖区间，以网关收到请求为起点。先查看 `[40, 840) ms` 前后的应用事件，再看 `[845, 1640) ms`。缺少子调用记录可能来自埋点缺失、等待或本地计算，不能据此认定是慢 SQL。删除 `--json` 可查看中文报告。
+
+仅支持[关联示例](https://github.com/sky-bai/opsagent/tree/main/examples/sdk-client/correlation)约定的脱敏 JSONL 结构和服务标签。所选服务在该条链路中必须只出现一次。命令只输出指定服务的耗时摘要，不写回监控历史，也不会把链路标识放进通知。
 
 ## 轮转、通知与恢复
 
@@ -93,3 +114,9 @@ Unpack a v0.6.0 native archive or build from source, then run the Bash example a
 The five-minute default window ends at the last UTC minute boundary. P95 uses an exact histogram across batches. Both the slow count (duration at least the configured threshold) and HTTP 5xx count use all matched requests as the denominator. The example yields 20 requests, P95 of 2,100 ms, two slow requests and one HTTP 503. Run it before the next minute boundary. Older samples alone cannot establish recovery.
 
 Each batch commits its cursor and histogram together. A partial line, unread backlog, malformed input or missing recent evidence prevents a healthy verdict. A detected archive gap produces a persistent integrity alert, suppresses regular verdicts and bypasses normal cooldown once. Preserve the files, reconcile with an independent source and start a fresh history after review. Truncation may destroy unread bytes. Normal restart deduplication cannot guarantee exactly-once external delivery across crashes.
+
+### Source changes after v0.6.0
+
+When the last closed minute contains only validated requests for other methods or routes, `stream.state=idle` and `status=incomplete`. The optional `other_requests` count saturates at 20 million per minute. These requests cannot trigger recovery, change target metrics or notify a channel. Silence alone does not establish that logging stopped. Back up the history before upgrading if a downgrade is planned.
+
+Alerts and incomplete samples include local `stream.triage` guidance. Use the separate `explain-trace` command above with the sanitized correlation fixture in a source checkout. It reports the union of direct child intervals and up to three uncovered intervals. A percentile cannot select a trace. An uncovered interval alone cannot identify a cause.

@@ -145,3 +145,88 @@ func TestCRIWindowStateBounds(t *testing.T) {
 		t.Fatalf("corrupt state changed window %+v", got)
 	}
 }
+
+func TestCRIWindowOtherRequests(t *testing.T) {
+	end := time.Date(2026, 1, 8, 1, 1, 0, 0, time.UTC)
+	opts := outcomes.CRIOptions{Options: outcomes.Options{Service: service}, Batch: true,
+		Method: "POST", Route: "/checkout", RequestMessage: "request.done"}
+	var w outcomes.CRIWindow
+	add := func(at time.Time, rows ...string) error {
+		return w.Add(context.Background(), strings.NewReader(strings.Join(rows, "\n")), opts, at, time.Minute)
+	}
+	match := criTime + ` stdout F {"message":"request.done","method":"POST","path":"/checkout","duration":120,"status":200}`
+	other := strings.NewReplacer("/checkout", "/private", "120", "2500", "200", "503").Replace(match)
+	at := func(ts string) string { return strings.Replace(other, criTime, ts, 1) }
+	if err := add(end, at("2026-01-08T01:01:00Z"), at("2026-01-08T01:00:59.999999999Z"),
+		at("2026-01-08T00:59:59.999999999Z"), at("2026-01-08T01:02:00Z"),
+		criTime+" stdout F registered POST /checkout",
+		strings.Replace(other, "request.done", "job.done", 1), match); err != nil {
+		t.Fatal(err)
+	}
+	if w.OtherRequests(end) != 1 {
+		t.Fatal("wrong set of validated requests in the latest closed minute")
+	}
+	if err := add(end, other, strings.Replace(match, "POST", "GET", 1)); err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(w)
+	if err != nil || strings.Contains(string(data), "private") || strings.Contains(string(data), "2500") {
+		t.Fatalf("unexpected state %s, %v", data, err)
+	}
+	w = outcomes.CRIWindow{}
+	if err := json.Unmarshal(data, &w); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{strings.Replace(other, "503", "99", 1),
+		strings.Replace(other, `"message"`, `"service":"different","message"`, 1),
+		strings.Replace(match, criTime, "2026-01-08T01:02:00Z", 1)} {
+		if err := add(end, other, match, bad); err == nil {
+			t.Fatal("accepted invalid batch")
+		}
+	}
+	got, slow := w.Summary(end, time.Minute, 1500)
+	if w.OtherRequests(end) != 3 || got.Matched != 1 || got.Unknown != 1 || got.Errors5xx != 0 || slow != 0 || got.P95MS != 120 {
+		t.Fatalf("other requests contaminated summary or rollback: %d %+v", w.OtherRequests(end), got)
+	}
+	later := end.Add(time.Minute)
+	if err := add(later); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = w.Summary(later, time.Minute, 1500)
+	if w.OtherRequests(later) != 1 || w.OtherRequests(end) != 0 || got.Matched != 0 {
+		t.Fatal("open minute or eviction incorrect")
+	}
+	if err := add(end.Add(-time.Minute)); err != nil {
+		t.Fatalf("unrelated requests caused a clock error: %v", err)
+	}
+}
+
+func TestCRIWindowOtherRequestsLimitAndLegacyState(t *testing.T) {
+	end := time.Date(2026, 1, 8, 1, 1, 0, 0, time.UTC)
+	opts := outcomes.CRIOptions{Options: outcomes.Options{Service: service}, Batch: true, Method: "POST"}
+	var w outcomes.CRIWindow
+	old := fmt.Sprintf(`{"%d":{"Success":0,"Failure":0,"Cancelled":0,"Unknown":1,"Errors5xx":0,"HTTP200Failures":0,"Stderr":0,"MS":{"120":1}}}`, end.Unix()-60)
+	if err := json.Unmarshal([]byte(old), &w); err != nil || w.OtherRequests(end) != 0 {
+		t.Fatalf("legacy window: %v", err)
+	}
+	if data, err := json.Marshal(w); err != nil || string(data) != old {
+		t.Fatalf("changed legacy encoding: %s, %v", data, err)
+	}
+	state := strings.Replace(old, "}}}", `},"others":20000000}}`, 1)
+	if err := json.Unmarshal([]byte(state), &w); err != nil {
+		t.Fatal(err)
+	}
+	other := strings.Replace(criRow, "POST", "GET", 1)
+	if err := w.Add(context.Background(), strings.NewReader(other+"\n"+criRow), opts, end, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := w.Summary(end, time.Minute, 1500)
+	if w.OtherRequests(end) != 20_000_000 || got.Matched != 2 {
+		t.Fatalf("saturated other count affected matching: %+v", got)
+	}
+	for _, n := range []string{"20000001", "-1"} {
+		if json.Unmarshal([]byte(strings.Replace(state, "20000000", n, 1)), &w) == nil {
+			t.Fatal("invalid other count accepted")
+		}
+	}
+}
