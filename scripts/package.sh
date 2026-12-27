@@ -20,7 +20,10 @@ repo=$PWD
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 stage=$work/stage
-mkdir -p "$stage/examples/cri" "$stage/examples/outcomes" "$stage/examples/sources" "$stage/configs" "$work/dist" "$stage/examples/incident" "$stage/examples/nginx"
+mkdir -p "$stage/docs" "$stage/examples/cri" "$stage/examples/outcomes" "$stage/examples/sources" "$stage/configs" "$work/dist" "$stage/examples/incident" "$stage/examples/nginx"
+cp docs/cri-follow.md "$stage/docs/"
+# Keep the walkthrough usable offline, with links back to the tagged reference.
+sed -i "s|(monitor.md)|(https://github.com/sky-bai/opsagent/blob/$version/docs/monitor.md)|g; s|(resources/rotation-recovery.md)|(https://github.com/sky-bai/opsagent/blob/$version/docs/resources/rotation-recovery.md)|g" "$stage/docs/cri-follow.md"
 cp examples/incident/{app.jsonl,db.json,host.json,README.md} "$stage/examples/incident/"
 cp examples/cri/{requests.cri,mixed.cri,README.md} "$stage/examples/cri/"
 cp examples/outcomes/{orders.jsonl,orders-map.json,labels.jsonl,labels-map.json,README.md} "$stage/examples/outcomes/"
@@ -39,7 +42,7 @@ for os in linux darwin; do
     GOOS=$os GOARCH=$arch go build -mod=readonly -trimpath -buildvcs=false \
       -ldflags='-s -w' -o "$stage/opsagent" ./cmd/opsagent
     tar --mtime=@0 --owner=0 --group=0 --numeric-owner -czf "$work/dist/$archive" \
-      -C "$stage" opsagent LICENSE THIRD_PARTY_NOTICES.md GO-LICENSE GO-PATENTS configs/collect.example.yaml examples/
+      -C "$stage" opsagent LICENSE THIRD_PARTY_NOTICES.md GO-LICENSE GO-PATENTS configs/collect.example.yaml docs/cri-follow.md examples/
   done
 done
 
@@ -50,6 +53,7 @@ done
   mkdir "$work/check"
   tar -xzf "opsagent_${version}_linux_amd64.tar.gz" -C "$work/check"
   cd "$work/check"
+  test -s docs/cri-follow.md
   # Check the shipped binary and YAML together, outside the source tree.
   bash "$repo/scripts/check-replay.sh" ./opsagent
   ./opsagent -case slow -json |

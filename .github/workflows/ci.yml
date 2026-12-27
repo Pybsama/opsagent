@@ -85,6 +85,10 @@ jobs:
           (cd examples/sdk-client && go vet -mod=readonly ./...)
           go build -mod=readonly -o "$RUNNER_TEMP/opsagent" ./cmd/opsagent
 
+      - name: Check dashboard stream states
+        if: matrix.mode == 'checks'
+        run: node --test internal/dashboard/stream.test.js
+
       - name: Test main module
         if: matrix.mode == 'checks'
         run: go test -mod=readonly -count=1 ./...

@@ -4,7 +4,7 @@
 
 ## 先看一个完整周期
 
-在源码根目录执行第一行。使用 v0.5.0 原生包时，解压后从第二行开始。以下演练只读内置虚构数据，不需要密钥。
+在源码根目录执行第一行。使用 v0.6.0 原生包时，解压后从第二行开始。以下演练只读内置虚构数据，不需要密钥。
 
 ```sh
 go build -o ./opsagent ./cmd/opsagent
@@ -42,7 +42,7 @@ go build -o ./opsagent ./cmd/opsagent
 
 ![虚构路由的耗时分位数、低样本和缺失窗口](assets/route-trend.png)
 
-下方是源码运行方式。使用 v0.5.0 原生包时，运行本页开头的演练命令即可。无需真实日志或外部服务。
+下方是源码运行方式。使用 v0.6.0 原生包时，运行本页开头的演练命令即可。无需真实日志或外部服务。
 
 ```sh
 go run ./cmd/opsagent monitor --demo --every 5s --dashboard 8787
@@ -73,6 +73,8 @@ go run ./cmd/opsagent monitor --demo --every 5s --dashboard 8787
 | 阿里云 | `--sources aliyun`，一个 ECS 实例最近的 60 秒 CPU 平均值，5 分钟内有效 | 取整后 ≥ 90% |
 | Nginx | `--nginx-file access.jsonl`，可加 `--route '/orders/:id'` | P95 ≥ 500ms 且至少翻倍，或 5xx 占比 ≥ 1% |
 | 应用事件 | `--app-log app.jsonl`，读取当前窗口匹配服务的分类事件 | 连接等待超时、上游或消费错误 |
+
+持续追加的 CRI 日志可用 [`monitor --cri-follow`](cri-follow.md)。它按分钟合并跨批次请求，告警与看板会区分正在追平、断流和历史缺口。
 
 可用 `--cri-file PATH` 检查最近一窗[单服务容器日志](../examples/cri)，支持 `--method`、`--route`、`--outcome-map` 和 `--api-p95-ms`。每轮读取固定导出，不能与其他日志来源同用。默认模式缺少可判定结果时保留缺失标记。混合日志可用 `--cri-request-message` 配合必填的方法和固定路径，只检查 HTTP 与延迟，业务结果始终未知，不能搭配 `--outcome-map`。改变过滤条件或窗口后请另用历史库。只想消费追加的完整行时用 `tail`，它不会触发监控状态变更、通知或模型分析。
 
@@ -128,6 +130,8 @@ For authorized tests, select `monitor --live --service orders-api --sources mysq
 Add `--api-p95-ms 1500` with `--nginx-file` to distinguish one high window from two. A timing change alone does not repeat the same signal. Use a new history file when enabling, disabling or changing the threshold. [Replay locally](guide.en.md#sustained-api-latency).
 
 **Nginx history upgrade.** Use a new `--history` file after upgrading from a version that did not bind Nginx history to its route and window. Stop the old writer and use `./opsagent dashboard --history old.db` to view previous events. The new file starts without prior alerts or cooldowns. Changing, adding or removing `--route` or changing the duration of `--window` also requires a new file. Equivalent durations such as `5m` and `300s` share the same scope.
+
+For a growing CRI file, use [incremental window monitoring](cri-follow.md#english) with `--cri-follow` and a dedicated history.
 
 Use `--cri-file PATH` for [single-service CRI exports](../examples/cri#english). Each round checks a recent fixed window with optional `--route`, `--method`, `--outcome-map` and `--api-p95-ms`. For mixed logs use `--cri-request-message` with an exact method and path, without an outcome map. Recovery then covers only HTTP and latency. Use one log source and separate histories for different filters and windows. For appended lines use `tail`, which emits batch summaries without monitor transitions, notifications or AI.
 

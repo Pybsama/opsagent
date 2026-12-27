@@ -44,6 +44,8 @@ func (reg *Registry) cli(ctx context.Context, args []string, out io.Writer) erro
 			return reg.sampleCLI(ctx, args[1:], out)
 		case "sample-linux":
 			return sampleLinuxCLI(ctx, args[1:], out)
+		case "explain-trace":
+			return explainTraceCLI(ctx, args[1:], out)
 		case "diagnose":
 			return reg.diagnoseCLI(ctx, args[1:], out)
 		case "collect":
@@ -96,6 +98,7 @@ func (reg *Registry) cli(ctx context.Context, args []string, out io.Writer) erro
 		fmt.Fprintln(out, "ops-agent replan -h（动态排查计划，默认离线，-live 最多请求两次）")
 		fmt.Fprintln(out, "ops-agent drill -h（离线回放从取证到复核的完整过程）")
 		fmt.Fprintln(out, "opsagent diagnose -h（只读 Nginx、CRI、应用日志及同窗主机与数据库快照）")
+		fmt.Fprintln(out, "opsagent explain-trace -h（离线核对单次请求的子调用覆盖和未覆盖时段）")
 		fmt.Fprintln(out, "opsagent tail -h（按检查点增量汇总 CRI 或业务结果日志）")
 		fmt.Fprintln(out, "opsagent monitor -h（定时采集、告警、诊断和通知）")
 		fmt.Fprintln(out, "opsagent dashboard -h（本机只读历史控制台）")

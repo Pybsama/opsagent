@@ -27,16 +27,20 @@
 ```sh
 ./opsagent diagnose --source cri --service orders-api --file examples/cri/mixed.cri \
   --cri-request-message request.done --method POST --route /checkout \
-  --api-p95-ms 2000 --json
+  --api-p95-ms 2100 --json
 ```
 
 6 行中有 2 条匹配，耗时分别为 160 和 2100 毫秒。P95 为 2100 毫秒，触发阈值。另一条 503 属于其他路径。两次匹配都是 HTTP 200，仍有 `unknown=2`、`failure_rate=null`。
+
+仅在 `diagnose --source cri` 显式指定 `--api-p95-ms` 时，报告会额外统计耗时达到或超过阈值的请求。标准和混合模式都以同一时间窗内通过筛选的全部请求为分母，包括业务结果未知的请求。上例中，耗时恰好 2100 毫秒的请求计入，文本显示 `1/2 (50.00%)`。JSON 中的 `latency_limit` 包含毫秒阈值 `threshold_ms=2100`、条数 `at_or_above=1` 和比例 `rate=0.5`（0 到 1）。省略阈值时不输出该字段。
 
 - 只使用已获授权、来自单个服务的本地普通文件。`--service` 为操作者指定的服务标签。若 JSON 对象包含 `service`，它必须与标签一致。未声明服务的日志无法自动鉴别来源。
 - 每行仍需完整 CRI 头和外层时间。忽略普通文本以及顶层 `message` 不匹配的事件。去除首尾空白后以 `{` 开头的载荷必须是有效 JSON 对象，重复键、分片、超限或无效编码均报错。不要给 JSON 加文本前缀。消息名为 1 至 128 个 ASCII 字母、数字、下划线、点或连字符，首字符是字母或数字。
 - 对命中消息名的每个对象，先校验大写 `method`、以斜杠开头的 `path`、整数 `status`（100 至 599）与整数 `duration`（毫秒，0 至 86400000）。再按必填的 `--method` 和 `--route` 精确比较。`--route` 使用固定路径，不能带 `:id` 占位符或查询串。程序不解析 URI、不匹配后缀、不转换秒数。
 - 请求体、响应体、标识和业务字段均不参与统计。此模式拒绝 `--outcome-map`，不从 HTTP 状态推断业务成功。请避免在参数中提供含个人信息的路径，诊断输出只含汇总。
 - `monitor --live --cri-file PATH` 和 `tail --source cri` 也接受相同的消息名与两个过滤参数。此模式仅监控 HTTP 与延迟，`recovered` 只表示这些信号解除。无匹配或读取失败时，监控标为缺失。改变模式或消息名后，需另用历史库或检查点。默认模式继续要求可判定的业务结果。
+
+需要告警和看板时，使用[增量窗口监控](../../docs/cri-follow.md)。以下 `tail` 命令只输出批次汇总。
 
 ## 从上次读完的字节继续
 
@@ -179,6 +183,8 @@ read_orders
 Build with `go build -o opsagent ./cmd/opsagent` at the repository root. Run the first command above for a fixed window. Three POSTs match, two on stdout and one on stderr. P95 is 2200 ms. One HTTP 200 hides a business failure. The cancellation is excluded, so one of two decidable requests failed.
 
 Only single-service local CRI exports are supported. In the default mode each line needs an outer RFC3339 timestamp with zone, `stdout` or `stderr`, the complete tag `F` and a JSON object separated by spaces. Use `service`, uppercase `method`, route template `route`, integer `duration_ms` (0 to 86400000), integer `status` and optionally `outcome` or `result_code`. See [business outcomes](../outcomes#english). Filters match exact templates and methods before the UTC half-open window is applied. Validate every line, even outside the window. A partial CRI tag `P`, invalid JSON, duplicate keys or mixed services fail the entire input. Reassemble fragments upstream. Fixed exports must be at most 8 MiB and lines under 16 KiB. Only an explicit absolute P95 threshold triggers a CRI latency signal.
+
+With an explicit `--api-p95-ms`, `diagnose --source cri` also reports how many matching requests took at least that many milliseconds. Both modes use the same filtered window as P95, including requests with unknown business outcomes. In the mixed example, one of two requests meets the 2100 ms threshold. The text shows `1/2 (50.00%)` and JSON includes `"latency_limit":{"threshold_ms":2100,"at_or_above":1,"rate":0.5}`. The rate is a fraction from 0 to 1. Without the flag the summary is omitted.
 
 For [mixed application logs](#混合应用日志--mixed-application-logs), opt into `--cri-request-message request.done --method POST --route /checkout`. The example above yields two matches, four filtered lines, P95 of 2100 ms and two unknown business outcomes. Use this mode only for a trusted single-service file. An explicit `service` must match the configured label. Complete CRI frames and valid timestamps are required even for unrelated text. After trimming whitespace, payloads starting with `{` must be valid JSON objects without duplicate keys. Other text is ignored.
 

@@ -2,6 +2,37 @@
 
 ## Unreleased
 
+- [CRI 增量监控](docs/cri-follow.md)区分目标接口空闲和缺少日志证据，告警附带本地只读核查建议。`explain-trace` 可从脱敏调用记录中找出最长的未覆盖时段。
+- CRI monitoring now reports other-route activity separately and offers read-only triage guidance. Use `explain-trace` to inspect uncovered time in a sanitized request timeline.
+
+## v0.6.0
+
+**Growing CRI logs, rolling latency and gap alerts · 持续日志监控与完整性告警**
+
+### 接口变慢时，先看最近五分钟
+
+- `monitor --live --cri-follow` 现在可以持续读取一个接口的容器日志。按匹配请求计算滚动 P95、达到耗时阈值的条数和占比、HTTP 5xx 比例。看板同时显示文件积压和历史缺口。无需模型密钥。
+- `tail` 在有积压时每轮可连续读取多批。使用 `--archive-prefix` 可续读已重命名的文件，保存多文件检查点。原地截断可能永久删除未读数据。发现历史缺口后需要人工核实，积压清零不会自动解除警告。
+- 单次 `diagnose --source cri` 显式指定 `--api-p95-ms` 时新增 `latency_limit`。混合日志的 Go 示例见 [#79](https://github.com/sky-bai/opsagent/pull/79)，慢请求统计见 [#82](https://github.com/sky-bai/opsagent/pull/82)。
+
+### Try the native archive · 解压后离线验证
+
+```sh
+./opsagent diagnose --source cri --service orders-api \
+  --file examples/cri/mixed.cri --cri-request-message request.done \
+  --method POST --route /checkout --api-p95-ms 2100 --json
+```
+
+Two of six records match. One request reaches 2,100 ms, so `latency_limit.rate` is 0.5. HTTP 200 alone cannot establish a business outcome. See the [incremental monitor walkthrough](https://github.com/sky-bai/opsagent/blob/v0.6.0/docs/cri-follow.md) for a live, synthetic example and the [Go SDK example](https://github.com/sky-bai/opsagent/tree/v0.6.0/examples/sdk-client/crirequests) for stdin filtering.
+
+### Upgrade · 升级
+
+For incremental monitoring, use a dedicated new `--history` file. Existing fixed-export monitors keep their defaults. Use a new checkpoint to enable numbered archives in `tail`. An incomplete or stale sample cannot clear an incident. In-place truncation can destroy unread bytes. Reconcile a historical gap before starting a new history.
+
+增量监控要使用独立的新历史库。给 `tail` 开启编号归档时需新建检查点。Go SDK 的 `CRIOptions` 和 `CRIResult` 增加了字段，按位置初始化的客户端需改用具名字段。Use keyed literals for these two public Go structs. Run SDK tests before upgrading.
+
+[Full comparison / 完整变更](https://github.com/sky-bai/opsagent/compare/v0.5.0...v0.6.0)
+
 ## v0.5.0
 
 **API latency and business outcomes · 接口耗时与业务结果诊断**

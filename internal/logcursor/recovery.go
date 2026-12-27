@@ -147,18 +147,22 @@ func recoverBatch(ctx context.Context, opts Options, path string, dir, active *o
 			active.Close()
 		}
 	}()
-	cp, err := filepath.Abs(opts.Checkpoint)
-	if err != nil {
-		return errCheckpoint
-	}
 	if _, ok := archiveNumber(filepath.Base(path), opts.ArchivePrefix); ok {
 		return errArchives
 	}
-	if _, ok := archiveNumber(filepath.Base(cp), opts.ArchivePrefix); ok && filepath.Dir(cp) == filepath.Dir(path) {
-		return errArchives
+	target := ledgerTarget{dir: dir, store: opts.Store}
+	if opts.Store == nil {
+		cp, err := filepath.Abs(opts.Checkpoint)
+		if err != nil {
+			return errCheckpoint
+		}
+		if _, ok := archiveNumber(filepath.Base(cp), opts.ArchivePrefix); ok && filepath.Dir(cp) == filepath.Dir(path) {
+			return errArchives
+		}
+		target.path = cp
 	}
 	binding := sha256.Sum256([]byte("multi\x00" + path + "\x00" + opts.ArchivePrefix + "\x00" + opts.ArchiveOrder + "\x00" + opts.Scope))
-	prev, err := loadLedger(cp, binding, info)
+	prev, err := target.load(binding, info)
 	if err != nil {
 		return err
 	}
@@ -240,7 +244,7 @@ func recoverBatch(ctx context.Context, opts Options, path string, dir, active *o
 		if err := emit(b); err != nil {
 			return err
 		}
-		err = commitLedger(ctx, dir, cp, prev, next, func() bool {
+		err = target.commit(ctx, prev, next, func() bool {
 			current, e := os.Lstat(path)
 			if e != nil || !os.SameFile(info, current) || current.Size() < info.Size() {
 				return false

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -71,5 +72,40 @@ func TestCRIMonitor(t *testing.T) {
 	}
 	if err := Run(context.Background(), append(args, "--route", "/orders/:id"), io.Discard); !errors.Is(err, errJournal) {
 		t.Fatal(err)
+	}
+}
+
+func TestCRIDiagnoseLatencyLimit(t *testing.T) {
+	base := []string{"diagnose", "--source", "cri", "--service", "orders-api", "--file", "../../examples/cri/mixed.cri",
+		"--cri-request-message", "request.done", "--method", "POST", "--route", "/checkout"}
+	if raw := localOutput(t, append(base, "--json")...); strings.Contains(raw, "latency_limit") {
+		t.Fatal(raw)
+	}
+	for _, tc := range []struct {
+		limit string
+		count int
+		rate  float64
+		text  string
+	}{
+		{"2100", 1, 0.5, "1/2 (50.00%)"},
+		{"2101", 0, 0, "0/2 (0.00%)"},
+		{"160", 2, 1, "2/2 (100.00%)"},
+	} {
+		args := append(base, "--api-p95-ms", tc.limit)
+		raw := localOutput(t, append(args, "--json")...)
+		var report struct {
+			Limit *struct {
+				Threshold int     `json:"threshold_ms"`
+				Count     int     `json:"at_or_above"`
+				Rate      float64 `json:"rate"`
+			} `json:"latency_limit"`
+		}
+		if err := json.Unmarshal([]byte(raw), &report); err != nil || report.Limit == nil ||
+			strconv.Itoa(report.Limit.Threshold) != tc.limit || report.Limit.Count != tc.count || report.Limit.Rate != tc.rate {
+			t.Fatalf("limit %s: %s", tc.limit, raw)
+		}
+		if text := localOutput(t, args...); !strings.Contains(text, ">= "+tc.limit+" ms") || !strings.Contains(text, tc.text) {
+			t.Fatal(text)
+		}
 	}
 }

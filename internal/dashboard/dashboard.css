@@ -83,6 +83,16 @@ details[open] .toggle::after { transform: rotate(225deg); margin-bottom: -1px; }
 #empty { text-align: center; padding-block: 60px; background: var(--panel); }
 #error, .missing { margin-bottom: 16px; background: #332a21; color: var(--amber); }
 
+#stream:not(:empty) { margin-bottom: 20px; }
+.stream .line { flex-wrap: wrap; }
+.stream h2, .stream h3 { font-size: 18px; margin: 0; }
+.stream dd { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 12px; }
+.stream dd small { font-weight: 400; }
+.stream .triage { grid-template-columns: minmax(0, 1fr); margin-top: 14px; }
+.triage > div { display: grid; grid-template-columns: 8em minmax(0, 1fr); gap: 12px; }
+.triage dt { color: var(--mint); font-weight: 600; }
+.stream .triage dd { display: block; font: 15px/1.6 var(--sans); }
+
 #trend {
   padding: 16px 18px;
   margin-bottom: 20px;
@@ -292,6 +302,9 @@ dd { font-size: 18px; font-weight: 600; }
   .toggle { margin-left: auto; }
   #latest time { width: 100%; order: 1; }
   .title h2 { font-size: 23px; }
+  .stream .line { gap: 4px 10px; }
+  .stream .state { flex-shrink: 1; }
+  .triage > div { grid-template-columns: minmax(0, 1fr); gap: 3px; }
   .filters { padding: 12px; }
   select { padding-inline: 6px; }
 }

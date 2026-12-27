@@ -223,3 +223,25 @@ func (r cancelReader) Read([]byte) (int, error) {
 	r.cancel()
 	return 0, io.EOF
 }
+
+func TestCRILatencyLimitUsesPercentileWindow(t *testing.T) {
+	opts := outcomes.CRIOptions{Options: withMapping(t), Method: "POST", Route: "/orders/:id", LatencyThresholdMS: 120}
+	opts.End = time.Date(2026, 1, 8, 1, 1, 0, 0, time.UTC)
+	input := strings.Join([]string{
+		criRow, criRow,
+		strings.Replace(criRow, "120", "119", 1),
+		strings.Replace(criRow, "POST", "GET", 1),
+		strings.Replace(criRow, ":id", "other", 1),
+		strings.Replace(criRow, criTime, "2026-01-08T00:59:59Z", 1),
+		strings.Replace(criRow, criTime, "2026-01-08T01:01:00Z", 1),
+	}, "\n")
+	got := readCRI(t, input, opts)
+	want := outcomes.CRILatencyLimit{ThresholdMS: 120, AtOrAbove: 2, Rate: 2.0 / 3}
+	if got.Matched != 3 || got.Filtered != 2 || got.Outside != 2 || got.LatencyLimit == nil || *got.LatencyLimit != want {
+		t.Fatalf("window %+v, latency limit %+v", got, got.LatencyLimit)
+	}
+	rejectCRI(t, strings.NewReader(input+"\nbroken"), opts)
+	rejectCRI(t, strings.NewReader(strings.Replace(criRow, "POST", "GET", 1)), opts)
+	opts.LatencyThresholdMS = -1
+	rejectCRI(t, strings.NewReader(criRow), opts)
+}
