@@ -165,7 +165,8 @@ routeSelect.addEventListener("change", drawTrend);
 
 const streamStates = {
   ready: "已追平", catching_up: "正在追平", partial: "等待末行写完",
-  history_gap: "历史可能不完整", unavailable: "读取失败", empty: "暂无匹配请求", stale: "数据已过期"
+  history_gap: "历史可能不完整", unavailable: "读取失败", empty: "窗口内未见匹配请求",
+  stale: "缺少新的请求样本", idle: "最近完整分钟未见本接口请求"
 };
 const gapReasons = {
   truncated: "文件截断或内容变化", missing_archive: "找不到归档文件",
@@ -214,8 +215,25 @@ function streamBlock(s, heading) {
   const progress = n => s.state !== "unavailable" && count(n) && (!gap || valid || n > 0) ? n : "—";
   meta.append(node("span", "当前文件积压 " + progress(s.backlog_bytes) + " B"),
     node("span", "待处理文件 " + progress(s.pending_files)));
+  if (["ready", "idle", "empty", "stale"].includes(s.state) && count(s.other_requests)) {
+    meta.append(node("span", "最近完整分钟内同文件其他请求 " + s.other_requests + " 条"));
+  }
+  if (!gap && ["empty", "stale"].includes(s.state)) {
+    meta.append(node("span", "仅凭当前样本无法判断日志是否中断。", "incomplete"));
+  }
   if (valid && !complete) meta.append(node("span", "仅统计已读取的请求", "incomplete"));
   panel.append(values, meta);
+  if (s.triage) {
+    const notes = node("dl", null, "triage");
+    for (const [key, name] of [["known", "已知"], ["unknown", "待确认"], ["next_check", "下一项只读核查"]]) {
+      const text = s.triage[key];
+      if (typeof text !== "string" || !text.trim()) continue;
+      const row = node("div");
+      row.append(node("dt", name), node("dd", text));
+      notes.append(row);
+    }
+    if (notes.children.length) panel.append(notes);
+  }
   return panel;
 }
 

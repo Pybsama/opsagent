@@ -168,10 +168,14 @@ func (m *monitor) evaluateRound(ctx context.Context, at time.Time, samples []sou
 	if e.Status == "ok" && (last.Status == "alert" || last.Status == "incomplete") {
 		e.Status = "recovered"
 	}
+	if stream != nil {
+		stream.Triage = e.streamAdvice()
+	}
 	e.Changed = e.Status != "ok" && (e.Status != last.Status || !slices.Equal(e.Signals, last.Signals) || !slices.Equal(e.Missing, last.Missing))
 	// A read failure during a partial batch changes the recovery evidence
 	// required across restarts, even though both rounds are incomplete.
-	if stream != nil && stream.State == "unavailable" && last.Stream != nil && last.Stream.State != stream.State {
+	if stream != nil && last.Stream != nil && last.Stream.State != stream.State &&
+		(stream.State == "unavailable" || stream.State == "idle" || last.Stream.State == "idle") {
 		e.Changed = true
 	}
 	e.LastAlert = last.LastAlert
@@ -189,7 +193,10 @@ func (m *monitor) evaluateRound(ctx context.Context, at time.Time, samples []sou
 	if active {
 		e.OpenNotice = last.OpenNotice
 	}
-	if active && last.Pending && cooled {
+	// Traffic on another route cannot close an incident. Record the idle
+	// transition locally without consuming cooldown, budget or a webhook.
+	idle := stream != nil && stream.State == "idle"
+	if active && last.Pending && cooled && !idle {
 		e.Changed = true
 	}
 	if e.Changed {
@@ -198,8 +205,8 @@ func (m *monitor) evaluateRound(ctx context.Context, at time.Time, samples []sou
 			return e, err
 		}
 		e.ID = hex.EncodeToString(id[:])
-		if active && !cooled {
-			e.Pending = true
+		if idle || active && !cooled {
+			e.Pending = !idle
 		} else {
 			if e.Status == "alert" && m.cfg.ai && !e.hasGap() {
 				m.rank(ctx, &e)
@@ -239,6 +246,12 @@ func (e incident) message() string {
 	}
 	if len(e.Missing) > 0 {
 		text += "\n待补数据 " + strings.Join(e.Missing, ", ")
+	}
+	if e.Stream != nil && e.Stream.Triage != nil {
+		text += "\n待确认 " + e.Stream.Triage.Unknown + "\n下一步 " + e.Stream.Triage.NextCheck
+		if e.AI == nil {
+			return text
+		}
 	}
 	if len(e.Findings) > 0 {
 		lead := e.Findings[0]

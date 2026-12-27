@@ -76,19 +76,21 @@ func (s streamConfig) scope(path string) string {
 }
 
 type streamView struct {
-	State         string   `json:"state"`
-	HistoryGap    bool     `json:"history_gap"`
-	GapReason     string   `json:"gap_reason,omitempty"`
-	BacklogBytes  int64    `json:"backlog_bytes"`
-	PendingFiles  int      `json:"pending_files"`
-	ThresholdMS   int      `json:"threshold_ms"`
-	WindowMinutes int      `json:"window_minutes"`
-	Slow          int      `json:"slow_requests"`
-	Matched       int      `json:"matched"`
-	Errors        int      `json:"errors_5xx"`
-	P95MS         int      `json:"p95_ms"`
-	SlowRate      *float64 `json:"slow_rate"`
-	ErrorRate     *float64 `json:"error_5xx_rate"`
+	OtherRequests int           `json:"other_requests,omitempty"`
+	Triage        *streamTriage `json:"triage,omitempty"`
+	State         string        `json:"state"`
+	HistoryGap    bool          `json:"history_gap"`
+	GapReason     string        `json:"gap_reason,omitempty"`
+	BacklogBytes  int64         `json:"backlog_bytes"`
+	PendingFiles  int           `json:"pending_files"`
+	ThresholdMS   int           `json:"threshold_ms"`
+	WindowMinutes int           `json:"window_minutes"`
+	Slow          int           `json:"slow_requests"`
+	Matched       int           `json:"matched"`
+	Errors        int           `json:"errors_5xx"`
+	P95MS         int           `json:"p95_ms"`
+	SlowRate      *float64      `json:"slow_rate"`
+	ErrorRate     *float64      `json:"error_5xx_rate"`
 }
 
 func (m *monitor) streamRound(ctx context.Context, end time.Time) ([]sourceSample, []string, *streamView) {
@@ -130,14 +132,18 @@ func (m *monitor) streamRound(ctx context.Context, end time.Time) ([]sourceSampl
 		}
 		break
 	}
-	result, slow := store.window.Summary(end, c.window, c.apiP95MS)
-	if result.Matched == 0 {
-		v.State = "empty"
+	v.OtherRequests = store.window.OtherRequests(end)
+	latest, _ := store.window.Summary(end, time.Minute, c.apiP95MS)
+	if latest.Matched == 0 && v.OtherRequests > 0 {
+		v.State = "idle"
 		return nil, missing, v
 	}
-	latest, _ := store.window.Summary(end, time.Minute, c.apiP95MS)
+	result, slow := store.window.Summary(end, c.window, c.apiP95MS)
 	if latest.Matched == 0 {
 		v.State = "stale"
+		if result.Matched == 0 {
+			v.State = "empty"
+		}
 		return nil, missing, v
 	}
 	v.State = "ready"
@@ -190,6 +196,9 @@ func (v streamView) message() string {
 		return "\n日志完整性风险 " + v.GapReason
 	}
 	if v.State != "ready" || v.Matched == 0 {
+		if v.Triage != nil {
+			return "\n" + v.Triage.Known
+		}
 		return "\n暂无完整窗口，请核对日志写入和读取进度。"
 	}
 	return fmt.Sprintf("\n%d 分钟内 %d 次请求，P95 %d ms，达到 %d ms 的 %d 次，5xx 占 %.2f%%",
