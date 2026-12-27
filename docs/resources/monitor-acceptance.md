@@ -49,4 +49,12 @@ The JSON lists column names for the sample and round arrays. CPU is expressed as
 
 [手动运行工作流](https://github.com/sky-bai/opsagent/actions/workflows/monitor-acceptance.yml)默认 60 分钟，可选 10 或 120 分钟。修改测试脚本的拉取请求仍只跑 10 分钟。在 Linux 上也可为上面的 Python 命令添加 `--minutes 60` 或 `--minutes 120`。两小时需要约 2.3 GB 的合成日志空间，另需预留检查点和采样空间。
 
-The manual workflow defaults to 60 minutes. Choose 120 minutes to observe a full hour after the chart first reaches capacity. Pull requests that change this harness run for 10 minutes. The same monitor and history stay open between cycles. Only the initial cycle receives a seed. Every ten minutes the writer repeats the traffic pattern, with new UTC timestamps. The oracle carries the five-minute window across cycle boundaries and checks which 60 points remain. Expect 37 transitions at one hour and 73 at two hours. Only the final retained trend is included in the output alongside all samples, rounds and transitions.
+The manual workflow defaults to 60 minutes. Choose 120 minutes to observe a full hour after the chart first reaches capacity. Pull requests that change this harness run for 10 minutes. The same monitor and history stay open between cycles. Only the initial cycle receives a seed. Every ten minutes the writer repeats the traffic pattern, with new UTC timestamps. The oracle carries the five-minute window across cycle boundaries and checks which 60 points remain. With only complete snapshots, expect 37 route transitions at one hour and 73 at two hours. Only the final retained trend is included in the output alongside all samples, rounds and transitions.
+
+## 写入中的半行 · Partial active records
+
+[一次未完成的两小时任务](https://github.com/sky-bai/opsagent/actions/runs/52144380852)在第 47 分钟读到 `partial` 后退出。验收脚本要求每轮都有完整样本，忽略了文件末行可能还没有换行符。该轮没有完成重启校验，也没有完整的资源汇总。
+
+修订后的脚本先在独立目录写入 50 行和下一行的 96 字节，然后补齐剩余数据。校验重启后恰好统计 100 行，以及再次读取不会重复计数。该探针不计入持续写入的时间和请求数。
+
+During the measured run, a partial report must show 1–159 pending bytes on all eight routes, no complete sample, no gap, no alert and an incomplete trend point. The next poll must reconcile all counts and the trend. Two consecutive partial reports, a missing completed minute, a false recovery or a changed journal fail the test. These strict timing limits apply to this writer. Each fragment and its resolution add route transitions that can overlap scheduled changes. `partial_rounds` lists zero-based indexes into `rounds`. Each journal entry may contain several route transitions.
