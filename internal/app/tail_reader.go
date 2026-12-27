@@ -20,6 +20,10 @@ type tailReaderMetrics struct {
 	LagMS           *int64    `json:"lag_ms"`
 	OldestLagMS     *int64    `json:"oldest_lag_ms"`
 	LagStatus       string    `json:"lag_status"`
+	FileRole        string    `json:"file_role,omitempty"`
+	PendingFiles    int       `json:"pending_files,omitempty"`
+	HistoryGap      *bool     `json:"history_gap,omitempty"`
+	GapReason       string    `json:"gap_reason,omitempty"`
 }
 
 func readerMetrics(b logcursor.Batch, batch, limit int, result outcomes.Result, now time.Time) tailReaderMetrics {
@@ -27,12 +31,17 @@ func readerMetrics(b logcursor.Batch, batch, limit int, result outcomes.Result, 
 		SnapshotBytes: b.SnapshotBytes, BacklogBytes: b.SnapshotBytes - b.End,
 		Batch: batch, MaxBatches: limit, ObservedAt: now,
 	}
+	if b.FileRole != "" {
+		gap := b.HistoryGap != ""
+		m.FileRole, m.PendingFiles = b.FileRole, b.PendingFiles
+		m.HistoryGap, m.GapReason = &gap, b.HistoryGap
+	}
 	switch {
-	case b.Partial:
+	case b.Partial && b.PendingFiles == 0:
 		m.State = "partial"
-	case b.More && batch >= limit:
+	case (b.More || b.PendingFiles > 0) && batch >= limit:
 		m.State = "batch_limit"
-	case b.More:
+	case b.More || b.PendingFiles > 0:
 		m.State = "catching_up"
 	default:
 		m.State = "caught_up"

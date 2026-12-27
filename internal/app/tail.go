@@ -50,6 +50,8 @@ func tailCLI(ctx context.Context, args []string, out io.Writer) error {
 	singleString(fs, &c.opts.Route, "route", "仅 CRI，精确匹配导出中的路由模板")
 	singleString(fs, &c.opts.Method, "method", "仅 CRI，精确匹配请求方法")
 	singleString(fs, &mapping.config, "outcome-map", "可选的本地业务结果映射")
+	singleString(fs, &c.cursor.ArchivePrefix, "archive-prefix", "启用轮转续读，指定同目录归档文件名前缀，后接正整数，需新检查点")
+	singleString(fs, &c.cursor.ArchiveOrder, "archive-order", "归档从旧到新按编号 asc（默认递增）或 desc（.1 最新）")
 	bindAPIP95(fs, &c.threshold)
 	fs.IntVar(&c.cursor.MaxBytes, "max-bytes", 1<<20, "每批日志字节预算，最大 8 MiB")
 	fs.DurationVar(&c.every, "every", 0, "每轮结束后等待 5s 至 24h，省略时只读一批")
@@ -68,6 +70,13 @@ func tailCLI(ctx context.Context, args []string, out io.Writer) error {
 	}
 	if c.every == 0 {
 		c.maxBatches = 1
+	}
+	if c.cursor.ArchivePrefix != "" {
+		if c.cursor.ArchiveOrder == "" {
+			c.cursor.ArchiveOrder = "asc"
+		}
+		c.cursor.Session = &logcursor.Session{}
+		defer c.cursor.Session.Close()
 	}
 	if err := mapping.load(c.opts.Service); err != nil {
 		return err
@@ -105,7 +114,7 @@ func (c tailConfig) consumeRound(ctx context.Context, out io.Writer) error {
 	for i := 0; i < c.maxBatches; i++ {
 		var more bool
 		err := logcursor.Consume(ctx, c.cursor, func(b logcursor.Batch) error {
-			more = b.More && b.End > b.Start
+			more = b.PendingFiles > 0 || b.More && b.End > b.Start
 			return c.emit(ctx, b, i+1, out)
 		})
 		if err != nil || !more {

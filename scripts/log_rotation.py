@@ -2,6 +2,7 @@
 import argparse
 from bisect import bisect_right
 from collections import Counter
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
@@ -110,34 +111,108 @@ def rotate(path, stream, scenario, index):
     return new
 
 
-def run(binary, scenario, root):
+def history(reports, restart):
+    """Check that once reported, a history gap survives every poll and restart."""
+    flagged = False
+    reasons = set()
+    archived = 0
+    for report in [*reports, restart]:
+        reader = report["reader"]
+        require(reader["file_role"] in ("active", "archive"), "invalid file role")
+        if reader["file_role"] == "archive":
+            archived += (report["end_offset"] - report["start_offset"]) // WIDTH
+        require(type(reader["history_gap"]) is bool, "missing history gap indicator")
+        require(not flagged or reader["history_gap"], "history gap cleared without intervention")
+        flagged = reader["history_gap"]
+        if reader.get("gap_reason"):
+            reasons.add(reader["gap_reason"])
+    return dict(archive_rows=archived, history_gap=flagged, gap_reasons=sorted(reasons),
+                restart_history_gap=restart["reader"]["history_gap"])
+
+
+def at_final(report, final, current):
+    return (report["start_offset"] == report["end_offset"] == final
+            and report["result"] is None and not report.get("gap")
+            and (not current or report["reader"]["file_role"] == "active"))
+
+
+class Reader:
+    def __init__(self, binary, log, directory, budget, current):
+        directory.mkdir(mode=0o700)
+        self.current = current
+        self.output = directory / "reports.jsonl"
+        self.cmd = [binary, "tail", "--source", "cri", "--service", "orders-api",
+                    "--file", log, "--checkpoint", directory / "cursor", "--cri-request-message",
+                    "request.done", "--method", "POST", "--route", "/checkout"]
+        if budget != 1 << 20:
+            self.cmd += ["--max-bytes", str(budget)]
+        if current:
+            self.cmd += ["--archive-prefix", "archive-"]
+        self.proc = None
+
+    def launch(self):
+        with self.output.open("ab") as sink:
+            self.proc = subprocess.Popen(self.cmd + ["--every", "5s"], env=ENV, stdout=sink)
+
+    def shutdown(self):
+        require(self.proc.poll() is None, "tail exited before scheduled shutdown")
+        self.proc.send_signal(signal.SIGINT)
+        require(self.proc.wait(timeout=5) == 0, "tail shutdown failed")
+        self.proc = None
+
+    def close(self):
+        if self.proc is not None and self.proc.poll() is None:
+            self.proc.kill()
+            self.proc.wait()
+
+    def finish(self, boundaries, budget):
+        final = (boundaries[-1] - boundaries[-2]) * WIDTH
+        # Equal file sizes recur. Require the very last sequence followed by
+        # an empty active-file poll before checking the persisted cursor.
+        deadline = monotonic() + 160
+        while True:
+            require(self.proc.poll() is None and monotonic() < deadline, "final drain failed")
+            raw = self.output.read_bytes()
+            if raw.endswith(b"\n"):
+                lines = raw.splitlines()
+                if at_final(json.loads(lines[-1]), final, self.current):
+                    reports = [json.loads(s) for s in lines]
+                    latest = next((b for b in reversed(reports) if b["result"]), None)
+                    if latest and latest["result"]["end"] == f"{STAMP}{boundaries[-1]:06d}001Z":
+                        break
+            sleep(0.1)
+        self.shutdown()
+        restart = json.loads(subprocess.check_output(self.cmd, env=ENV, timeout=10))
+        require(at_final(restart, final, self.current)
+                and restart["reader"]["checkpoint_state"] == "resumed",
+                "unexpected replay or reset after restart")
+        result = audit(reports, boundaries, budget)
+        result["restart_empty"] = True
+        if self.current:
+            result.update(history(reports, restart))
+        return result
+
+
+def run(binary, baseline, scenario, root):
     log = root / "active.log"
-    output = root / "reports.jsonl"
     budget = 320000 if scenario == "backlog" else 1 << 20
-    cmd = [binary, "tail", "--source", "cri", "--service", "orders-api",
-           "--file", log, "--checkpoint", root / "cursor", "--cri-request-message",
-           "request.done", "--method", "POST", "--route", "/checkout"]
-    if scenario == "backlog":
-        cmd += ["--max-bytes", str(budget)]
-
-    def launch():
-        with output.open("ab") as sink:
-            return subprocess.Popen(cmd + ["--every", "5s"], env=ENV, stdout=sink)
-
-    def shutdown(proc):
-        require(proc.poll() is None, "tail exited before scheduled shutdown")
-        proc.send_signal(signal.SIGINT)
-        require(proc.wait(timeout=5) == 0, "tail shutdown failed")
-
+    readers = {
+        "baseline": Reader(baseline, log, root / "before", budget, False),
+        "current": Reader(binary, log, root / "after", budget, True),
+    }
     written, worst = 0, 0
     boundaries = [0]
-    stream = log.open("xb", buffering=0)
-    proc = launch()
-    try:
+    with ExitStack() as stack:
+        stream = log.open("xb", buffering=0)
+        stack.callback(lambda: stream.close())
+        for reader in readers.values():
+            stack.callback(reader.close)
+            reader.launch()
         deadline = monotonic() + 5
-        while not output.read_bytes().endswith(b"\n"):
-            require(proc.poll() is None and monotonic() < deadline, "initial poll failed")
-            sleep(0.01)
+        for reader in readers.values():
+            while not reader.output.read_bytes().endswith(b"\n"):
+                require(reader.proc.poll() is None and monotonic() < deadline, "initial poll failed")
+                sleep(0.01)
         start = monotonic()
         for tick in range(1, 10 * HZ * CYCLES + 1):
             phase = (tick - 1) % (10 * HZ) + 1
@@ -146,72 +221,66 @@ def run(binary, scenario, root):
             data = b"".join(record(i) for i in range(written + 1, written + count + 1))
             due = start + tick / HZ
             sleep(max(0, due - monotonic()))
-            require(proc is None or proc.poll() is None, "reader stopped during write")
+            for reader in readers.values():
+                require(reader.proc is None or reader.proc.poll() is None, "reader stopped during write")
             if count:
                 require(stream.write(data) == count * WIDTH, "short append")
                 written += count
             worst = max(worst, monotonic() - due)
 
             if scenario == "offline" and phase == 7 * HZ:
-                shutdown(proc)
-                proc = None
+                for reader in readers.values():
+                    reader.shutdown()
             if (scenario != "control" and phase == 8 * HZ) or (
                     scenario == "offline" and phase == 7 * HZ + HZ // 2):
                 require(log.stat().st_size == (written - boundaries[-1]) * WIDTH, "bad file size")
                 boundaries.append(written)
                 stream = rotate(log, stream, scenario, len(boundaries) - 1)
             if scenario == "offline" and phase == 9 * HZ:
-                proc = launch()
+                for reader in readers.values():
+                    reader.launch()
 
         elapsed = monotonic() - start
         boundaries.append(written)
         final = (written - boundaries[-2]) * WIDTH
         require(log.stat().st_size == final and worst < 0.5, "writer missed schedule or size")
-        # An empty poll following the final output confirms its checkpoint committed.
-        deadline = monotonic() + 45
-        while True:
-            raw = output.read_bytes()
-            if raw.endswith(b"\n"):
-                last = json.loads(raw.splitlines()[-1])
-                if last["start_offset"] == last["end_offset"] == final and last["result"] is None:
-                    break
-            require(proc.poll() is None and monotonic() < deadline, "final drain failed")
-            sleep(0.1)
-        shutdown(proc)
-        restart = json.loads(subprocess.check_output(cmd, env=ENV, timeout=10))
-        require(restart["result"] is None and restart["start_offset"] == restart["end_offset"] == final
-                and not restart.get("gap") and restart["reader"]["checkpoint_state"] == "resumed",
-                "unexpected replay or reset after restart")
-    finally:
-        stream.close()
-        if proc is not None and proc.poll() is None:
-            proc.kill()
-            proc.wait()
+        results = {name: reader.finish(boundaries, budget) for name, reader in readers.items()}
+    return dict(scenario=scenario, rotations=len(boundaries) - 2, boundaries=boundaries,
+                active_rps=RATE, write_s=round(elapsed, 4), mean_rps=round(written / elapsed, 2),
+                max_late_ms=round(worst * 1000, 2), line_bytes=WIDTH, max_bytes=budget,
+                offline_stops=CYCLES if scenario == "offline" else 0, **results)
 
-    result = audit([json.loads(s) for s in output.read_bytes().splitlines()], boundaries, budget)
-    result.update(scenario=scenario, rotations=len(boundaries) - 2, boundaries=boundaries,
-                  active_rps=RATE, write_s=round(elapsed, 4), mean_rps=round(written / elapsed, 2),
-                  max_late_ms=round(worst * 1000, 2), line_bytes=WIDTH, max_bytes=budget,
-                  restart_empty=True, offline_stops=CYCLES if scenario == "offline" else 0)
-    return result
+
+def check(result):
+    scenario = result["scenario"]
+    before, after = result["baseline"], result["current"]
+    # The old binary only observes one replacement per shutdown. The new
+    # reader can observe more generations while recovering offline archives.
+    expected = {} if scenario == "control" else {
+        "truncated" if scenario == "truncate" else "rotated": CYCLES}
+    require(before["gaps"] == expected and not before["duplicates"], "baseline reset or replay")
+    if scenario in ("control", "drained"):
+        require(before["complete"], "missing rows in a lossless control")
+    if scenario == "backlog":
+        require(before["batch_limit_hits"] > 0, "reader never exhausted the round budget")
+    for _, last in before["missing_ranges"]:
+        require(last in result["boundaries"][1:-1], "baseline gap outside a rotation boundary")
+
+    require(not after["duplicates"], "replayed rows after recovery")
+    if scenario == "truncate":
+        require(after["history_gap"], "truncation risk went unreported")
+    else:
+        require(after["complete"], "recoverable records left unread")
+    require(not after["missing"] or after["history_gap"], "silent history gap")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("scenario", choices=SCENARIOS)
+    parser.add_argument("--baseline", type=Path, required=True)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as directory:
-        result = run(args.binary.resolve(), args.scenario, Path(directory))
+        result = run(args.binary.resolve(), args.baseline.resolve(), args.scenario, Path(directory))
     print(json.dumps(result))
-    # These are measurement runs. Report skipped tails explicitly, but fail
-    # unexpected corruption, missing control records, or a missed exercise.
-    expected = {} if args.scenario == "control" else {
-        "truncated" if args.scenario == "truncate" else "rotated": CYCLES}
-    require(result["gaps"] == expected and not result["duplicates"], "unexpected resets or replay")
-    if args.scenario in ("control", "drained"):
-        require(result["complete"], "missing rows in a lossless control")
-    if args.scenario == "backlog":
-        require(result["batch_limit_hits"] > 0, "reader never exhausted the round budget")
-    for _, last in result["missing_ranges"]:
-        require(last in result["boundaries"][1:-1], "missing rows outside a rotation boundary")
+    check(result)

@@ -29,27 +29,41 @@ func (c checkpoint) encode() []byte {
 	return append(b.Bytes(), sum[:]...)
 }
 
-func load(path string, binding [32]byte, source os.FileInfo) (checkpoint, error) {
+// readState returns nil only for a missing checkpoint. Both formats share
+// the same ownership, size and regular-file checks before decoding.
+func readState(path string, source os.FileInfo, limit int) ([]byte, error) {
 	info, err := os.Lstat(path)
 	if os.IsNotExist(err) {
-		return checkpoint{}, nil
+		return nil, nil
 	}
 	if err != nil || (source != nil && os.SameFile(info, source)) {
-		return checkpoint{}, errCheckpoint
+		return nil, errCheckpoint
 	}
 	f, info, err := openRegular(path, info)
 	if err != nil {
-		return checkpoint{}, errCheckpoint
+		return nil, errCheckpoint
 	}
 	defer f.Close()
 	stat := info.Sys().(*syscall.Stat_t)
+	if info.Mode().Perm() != 0600 || stat.Uid != uint32(os.Geteuid()) || stat.Nlink != 1 ||
+		info.Size() <= 0 || info.Size() > int64(limit) {
+		return nil, errCheckpoint
+	}
+	b, err := io.ReadAll(io.LimitReader(f, info.Size()+1))
+	if err != nil || int64(len(b)) != info.Size() {
+		return nil, errCheckpoint
+	}
+	return b, nil
+}
+
+func load(path string, binding [32]byte, source os.FileInfo) (checkpoint, error) {
 	var c checkpoint
 	size := binary.Size(c) + sha256.Size
-	if info.Mode().Perm() != 0600 || stat.Uid != uint32(os.Geteuid()) || stat.Nlink != 1 || info.Size() != int64(size) {
-		return checkpoint{}, errCheckpoint
+	b, err := readState(path, source, size)
+	if err != nil || b == nil {
+		return c, err
 	}
-	b, err := io.ReadAll(io.LimitReader(f, int64(size+1)))
-	if err != nil || binary.Read(bytes.NewReader(b), binary.BigEndian, &c) != nil ||
+	if len(b) != size || binary.Read(bytes.NewReader(b), binary.BigEndian, &c) != nil ||
 		c.Version != 1 || c.Offset < 0 || c.Source != binding || !bytes.Equal(b, c.encode()) {
 		return checkpoint{}, errCheckpoint
 	}
@@ -57,9 +71,20 @@ func load(path string, binding [32]byte, source os.FileInfo) (checkpoint, error)
 }
 
 func commit(ctx context.Context, dir *os.File, path string, prev, next checkpoint, stable func() bool) error {
+	var data []byte
+	if prev != next {
+		data = next.encode()
+	}
+	return commitState(ctx, dir, path, data, func() bool {
+		saved, err := load(path, next.Source, nil)
+		return err == nil && saved == prev
+	}, stable)
+}
+
+func commitState(ctx context.Context, dir *os.File, path string, data []byte, unchanged, stable func() bool) error {
 	// An idle poll must still validate its inputs but need not sync a new file.
 	var temp string
-	if prev != next {
+	if data != nil {
 		tmp, err := os.CreateTemp(filepath.Dir(path), ".logcursor-*")
 		if err != nil {
 			return errCheckpoint
@@ -67,7 +92,7 @@ func commit(ctx context.Context, dir *os.File, path string, prev, next checkpoin
 		temp = tmp.Name()
 		defer os.Remove(temp)
 		if err = tmp.Chmod(0600); err == nil {
-			_, err = tmp.Write(next.encode())
+			_, err = tmp.Write(data)
 		}
 		if err == nil {
 			err = tmp.Sync()
@@ -86,8 +111,7 @@ func commit(ctx context.Context, dir *os.File, path string, prev, next checkpoin
 	if err != nil || !os.SameFile(locked, current) {
 		return errCheckpoint
 	}
-	saved, err := load(path, next.Source, nil)
-	if err != nil || saved != prev {
+	if !unchanged() {
 		return errCheckpoint
 	}
 	if !stable() {

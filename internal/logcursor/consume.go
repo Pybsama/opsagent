@@ -57,6 +57,9 @@ func consume(ctx context.Context, opts Options, emit func(Batch) error) error {
 	if err != nil {
 		return err
 	}
+	if opts.ArchivePrefix != "" {
+		return recoverBatch(ctx, opts, path, dir, f, info, emit)
+	}
 	defer f.Close()
 
 	binding := sha256.Sum256([]byte(path + "\x00" + opts.Scope))
