@@ -106,6 +106,39 @@ function findingBlock(title, findings) {
   return block;
 }
 
+function routeRanking(ranking) {
+  const panel = node("div", null, "routes");
+  panel.append(node("h4", "慢接口排行"), node("p",
+    "当前窗 · 至少 " + ranking.min_requests + " 次请求 · 按 P95 降序取前 " + ranking.limit + " 条 · 毫秒", "muted"));
+  if (!ranking.rows.length) {
+    panel.append(node("p", "当前窗口没有达到最小请求数的配置路由。", "route-empty"));
+    return panel;
+  }
+  const table = node("table");
+  table.setAttribute("aria-label", "慢接口排行（毫秒）");
+  const headers = ["路由模板", "请求数", "P50", "P95", "P99"];
+  const head = table.createTHead().insertRow();
+  for (const label of headers) {
+    const th = node("th", label);
+    th.scope = "col";
+    head.append(th);
+  }
+  const body = table.createTBody();
+  for (const route of ranking.rows) {
+    const row = body.insertRow();
+    const name = node("th", route.template);
+    name.scope = "row";
+    row.append(name);
+    [route.requests, route.p50_ms, route.p95_ms, route.p99_ms].forEach((value, index) => {
+      const cell = row.insertCell();
+      cell.dataset.label = headers[index + 1];
+      cell.textContent = value;
+    });
+  }
+  panel.append(table);
+  return panel;
+}
+
 function sampleBlock(samples) {
   const block = node("section");
   block.append(node("h3", "采样证据"));
@@ -132,6 +165,7 @@ function sampleBlock(samples) {
       values.append(pair);
     }
     row.append(values.childElementCount ? values : node("p", "未记录指标", "muted"));
+    if (sample.route_ranking) row.append(routeRanking(sample.route_ranking));
     block.append(row);
   }
   return block;

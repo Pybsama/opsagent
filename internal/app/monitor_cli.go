@@ -12,10 +12,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sky-bai/opsagent/pkg/nginxlog"
 	"github.com/sky-bai/opsagent/pkg/notify"
 )
 
 type monitorConfig struct {
+	ranking                             *nginxlog.RouteRanking
+	rankMin, rankLimit                  int
 	thinking                            string
 	aiProvider                          string
 	maxOutput                           int
@@ -44,6 +47,10 @@ func parseMonitor(ctx context.Context, args []string, out io.Writer) (monitorCon
 	sources := fs.String("sources", "", "逗号分隔 mysql,redis,rabbitmq,aliyun")
 	singleString(fs, &c.nginx, "nginx-file", "最近两窗的 Nginx 固定导出，按整分钟对齐")
 	singleString(fs, &c.route, "route", "可选 Nginx 或 CRI 路由模板")
+	var templates string
+	singleString(fs, &templates, "rank-routes", "慢接口排行，按顺序匹配逗号分隔的非敏感 Nginx 路由模板（最多 32 个）")
+	fs.IntVar(&c.rankMin, "rank-min-requests", 20, "每条路由进入排行的最少当前窗请求数")
+	fs.IntVar(&c.rankLimit, "rank-limit", 10, "按 P95 降序展示的最大行数（1 至 20）")
 	singleString(fs, &c.app, "app-log", "当前窗的应用事件固定导出")
 	fs.DurationVar(&c.window, "window", 5*time.Minute, "单个日志窗口的时长（1m 至 24h 的整分钟）")
 	fs.BoolVar(&c.plain, "plain-loopback", false, "仅 MySQL、Redis 和 RabbitMQ 回环 IP 允许明文")
@@ -63,6 +70,16 @@ func parseMonitor(ctx context.Context, args []string, out io.Writer) (monitorCon
 		return c, err
 	}
 	usage := errors.New("监控参数不匹配，请用 monitor --demo --once 或查看 monitor -h")
+	if hasFlag(fs, "rank-routes", "rank-min-requests", "rank-limit") {
+		if templates == "" || c.nginx == "" || c.route != "" || c.demo {
+			return c, usage
+		}
+		ranking, err := nginxlog.NewRouteRanking(strings.Split(templates, ","), c.rankMin, c.rankLimit)
+		if err != nil {
+			return c, err
+		}
+		c.ranking = ranking
+	}
 	if c.aiProvider == ollamaCloud.command && c.thinking == "" {
 		c.thinking = "max"
 	}

@@ -66,6 +66,10 @@ type Result struct {
 // A zero previous P95 is valid timing data. In that case the SDK does not
 // support a relative comparison. Report aggregates only, without diagnosing.
 func Read(ctx context.Context, r io.Reader, opts Options) (Result, error) {
+	return read(ctx, r, opts, nil)
+}
+
+func read(ctx context.Context, r io.Reader, opts Options, visit func(record)) (Result, error) {
 	if err := ctx.Err(); err != nil {
 		return Result{}, err
 	}
@@ -84,6 +88,9 @@ func Read(ctx context.Context, r io.Reader, opts Options) (Result, error) {
 	var samples []sample
 	var latest time.Time
 	result.Lines, result.Filtered, err = scan(ctx, r, opts.Format, match, func(rec record) error {
+		if visit != nil {
+			visit(rec)
+		}
 		samples = append(samples, rec.sample)
 		if rec.at.After(latest) {
 			latest = rec.at
@@ -239,7 +246,10 @@ func (f filter) matches(method, path string) bool {
 	if f.route == nil {
 		return true
 	}
-	actual := strings.Split(path[1:], "/")
+	return f.matchesParts(strings.Split(path[1:], "/"))
+}
+
+func (f filter) matchesParts(actual []string) bool {
 	if len(actual) != len(f.route) {
 		return false
 	}
