@@ -126,6 +126,39 @@ watch_routes --once
 
 仅调整接口的列出顺序可以复用历史库。增删接口、改别名、改方法或路径时请使用新的 `--history`。单接口模式继续使用原来的 `stream` 字段和历史格式。若各接口需要不同的阈值、时间窗或通知渠道，请分开监控。
 
+## 看最近 60 分钟的接口趋势
+
+用当前源码构建。在上面的多接口示例中运行 `watch_routes --dashboard 8787`，打开[只读看板](http://127.0.0.1:8787/)，在「CRI 接口趋势」选择接口，展开「查看每分钟数值」。单接口模式使用 `default` 标签。
+
+假设最近 5 分钟有 4 分钟很快，只有最后 1 分钟出现等待。告警卡片按整个 `--window` 计算 P95。趋势图的每个点从该分钟内的请求独立计算 P50、P95 和 P99。表格同时展示请求数、达到耗时阈值的条数和 5xx 数。横轴使用 UTC 结束时间，`10:03` 表示 `[10:02, 10:03)`。不能对五个 P95 求平均来还原滚动 P95。
+
+- 最近 60 个完整分钟按时间保留。没有状态变化也会更新趋势，仍只保留最近 100 条事件变更。看板接口 `GET /api/incidents` 在顶层返回 `cri_trend`。监控命令每轮输出仍只报告本轮结果。
+- 每个 `end` 对应一组 `routes`。只读取 `state=ready` 的数值。图中缺失分钟断开，真实 0 ms 仍画在零点。历史缺口、没读完的批次和未完成的末行不能作为有效样本。
+- 初次启动可从当前保留的滚动窗口补入已有分钟。默认窗口只有 5 分钟，启动时不会凭空出现一小时曲线。迟到请求仍在窗口内时，会修正对应分钟。超出窗口的请求无法补算。趋势不额外读取文件，也不存请求标识或原始行。
+- 监控结束后，在同一终端执行 `"$demo/opsagent" dashboard --history "$demo/routes.db" --port 8787`，可按最后一次采集的时间只读回看。旧历史库没有这些点，不能还原过去未保存的分钟。
+
+## 请求少时如何判断告警
+
+`--cri-min-requests` 只用于 `--cri-follow`，范围 1 至 20,000,000。默认 1 保留原行为。它按**每个接口自己的滚动窗口匹配数**判断，其他接口的流量不会计入。修改门槛请使用新的 `--history` 文件。
+
+以下示例复用上面的 40 条虚构请求。请在生成日志的同一分钟执行，单独建立一个门槛为 25 的监控历史库。
+
+```bash
+"$demo/opsagent" monitor --live --once --service orders-api \
+  --cri-follow --cri-file "$demo/app.log" --cri-request-message request.done \
+  --cri-routes 'checkout=POST /checkout,pay=POST /pay,search=GET /search' \
+  --history "$demo/minimum.db" --archive-prefix archive- \
+  --window 5m --api-p95-ms 1500 --cri-min-requests 25
+```
+
+| 接口 | 观察结果 | 告警判断 |
+| --- | --- | --- |
+| `checkout` | 20 条，P95 2,100 ms，4 条慢请求 | 低于 25 条，保留读数，`status=incomplete`，不触发 P95 告警 |
+| `pay` | 20 条中有 2 条 5xx | 仍按 5xx 比例告警 |
+| `search` | 无请求，其他接口有流量 | `idle`，不宣告恢复 |
+
+只因样本不足时，不发通知、不请求模型，也不解除上次告警。已有完整数据但未到门槛时仍为 `stream.state=ready`，`stream.min_requests` 标出门槛，`missing` 包含 `cri`，因此示例的 `--once` 退出码仍为 1。达到门槛后，正常评估延迟与恢复。业务失败和历史缺口仍独立判断。门槛设得过高会使低流量接口长期无法凭延迟判断恢复，请参考该接口平时同样时长的请求量。
+
 ## 从告警追到一条请求
 
 本节功能需使用最新源码构建，v0.6.0 下载包不包含这些改动。`stream.triage` 在告警或证据不足时提供三项本地判断。`known` 汇总已观察到的事实，`unknown` 说明这些证据还不能回答什么，`next_check` 给出下一项只读检查。可在 JSON、看板的最近检查和历史详情中查看。生成这些建议无需密钥，不会主动读取其他文件或发起网络请求。已配置的通知会附上核查建议。
@@ -169,6 +202,10 @@ Each batch commits its cursor and histogram together. A partial line, unread bac
 For [multiple routes in a single pass](#同一份日志监控多个接口), replace `--method` and `--route` with `--cri-routes 'checkout=POST /checkout,pay=POST /pay,search=GET /search'` in a source build. Use 2–8 distinct non-sensitive labels and exact method/path pairs for one service. Each batch advances a single cursor and all histograms atomically. Routes share the window, threshold, limits and process model budget. Rates, alerts, cooldowns and recoveries are independent. One archive gap generates a single shared warning. Reordering is safe. Changing the route set or labels requires a fresh history.
 
 Read each `cri_routes` entry for its status and metrics. In the example, checkout has 20% slow requests, pay has 10% HTTP 5xx responses and search is idle. The group status is `alert`. The missing search sample still causes `--once` to exit with status 1. The dashboard supports label search and per-route details.
+
+The dashboard retains up to 60 closed UTC minutes per route, independent of alert transitions. The chart and table show actual one-minute counts and percentiles, with gaps for missing data. Late arrivals within the rolling window can correct a point. Stop monitoring before opening the same history in read-only mode. The `cri_trend` array belongs to `/api/incidents`.
+
+Set `--cri-min-requests 25` on a new history to require 25 matched requests **per route in the rolling window** for latency alerts and recovery. The default is 1. Smaller samples remain visible. They cannot by themselves send a notification or start a model request. The guard does not suppress 5xx, business failures or archive integrity alerts.
 
 When the last closed minute contains only validated requests for other methods or routes, `stream.state=idle` and `status=incomplete`. The optional `other_requests` count saturates at 20 million per minute. These requests cannot trigger recovery, change target metrics or notify a channel. Silence alone does not establish that logging stopped. Back up the history before upgrading if a downgrade is planned.
 

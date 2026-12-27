@@ -74,7 +74,7 @@ go run ./cmd/opsagent monitor --demo --every 5s --dashboard 8787
 | Nginx | `--nginx-file access.jsonl`，可加 `--route '/orders/:id'` | P95 ≥ 500ms 且至少翻倍，或 5xx 占比 ≥ 1% |
 | 应用事件 | `--app-log app.jsonl`，读取当前窗口匹配服务的分类事件 | 连接等待超时、上游或消费错误 |
 
-持续追加的 CRI 日志可用 [`monitor --cri-follow`](cri-follow.md)。它按分钟合并跨批次请求，告警与看板会区分追平进度、缺少证据和历史缺口。源码版可用 [`--cri-routes`](cri-follow.md#同一份日志监控多个接口) 在一个进程中按接口监控同一份日志。
+持续追加的 CRI 日志可用 [`monitor --cri-follow`](cri-follow.md)。它按分钟合并跨批次请求，告警与看板会区分追平进度、缺少证据和历史缺口。源码版可用 [`--cri-routes`](cri-follow.md#同一份日志监控多个接口) 在一个进程中按接口监控同一份日志。[最近 60 分钟趋势](cri-follow.md#看最近-60-分钟的接口趋势)按分钟保存，可用 [`--cri-min-requests`](cri-follow.md#请求少时如何判断告警) 为滚动 P95 设置样本门槛。
 
 可用 `--cri-file PATH` 检查最近一窗[单服务容器日志](../examples/cri)，支持 `--method`、`--route`、`--outcome-map` 和 `--api-p95-ms`。每轮读取固定导出，不能与其他日志来源同用。默认模式缺少可判定结果时保留缺失标记。混合日志可用 `--cri-request-message` 配合必填的方法和固定路径，只检查 HTTP 与延迟，业务结果始终未知，不能搭配 `--outcome-map`。改变过滤条件或窗口后请另用历史库。只想消费追加的完整行时用 `tail`，它不会触发监控状态变更、通知或模型分析。
 

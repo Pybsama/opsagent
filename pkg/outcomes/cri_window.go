@@ -240,10 +240,19 @@ func (w *CRIWindow) Summary(end time.Time, width time.Duration, thresholdMS int)
 		return result, 0
 	}
 	result.Start, result.End = end.Add(-width), end
-	acc := criMinute{MS: make(map[int32]int)}
-	for k, m := range w.minutes {
-		if k >= result.Start.Unix() && k < end.Unix() {
-			acc.merge(m)
+	var acc criMinute
+	if width == time.Minute {
+		// Minute trends need only one immutable histogram, even when the
+		// monitor retains many hours of data.
+		if bucket := w.minutes[result.Start.Unix()]; bucket != nil {
+			acc = *bucket
+		}
+	} else {
+		acc.MS = make(map[int32]int)
+		for k, m := range w.minutes {
+			if k >= result.Start.Unix() && k < end.Unix() {
+				acc.merge(m)
+			}
 		}
 	}
 	n := acc.count()

@@ -68,14 +68,55 @@ function instant(raw) {
 const routeSelect = byID("trend-route");
 const percentiles = ["p50", "p95", "p99"];
 let trendWindows = [];
+let minuteMode = false;
+
+// Anchor the chart to the journal's last closed minute, including when
+// replaying an old read-only file. Empty slots mark gaps, never observations.
+function minuteWindows(records) {
+  const minute = 60000;
+  const slots = new Map();
+  for (const point of Array.isArray(records) ? records : []) {
+    const at = Date.parse(point?.end);
+    if (!Number.isFinite(at) || at % minute !== 0 || !Array.isArray(point.routes)) continue;
+    slots.set(at, point.routes.filter(row => typeof row?.route_label === "string" && row.route_label));
+  }
+  if (!slots.size) return [];
+  const last = Math.max(...slots.keys());
+  const start = Math.max(Math.min(...slots.keys()), last - 59 * minute);
+  const windows = [];
+  for (let at = start; at <= last; at += minute) {
+    const end = new Date(at).toISOString().replace(".000Z", "Z");
+    windows.push({end, at, span: minute, rows: slots.get(at) || []});
+  }
+  return windows;
+}
+
+function minutePoint(w, name) {
+  const row = w.rows.find(r => r.route_label === name);
+  const values = percentiles.map(key => row?.[key + "_ms"]);
+  const valid = row?.state === "ready" && Number.isSafeInteger(row.matched) && row.matched > 0 &&
+    values.every(v => Number.isSafeInteger(v) && v >= 0);
+  const count = n => valid && Number.isSafeInteger(n) && n >= 0 && n <= row.matched ? n : null;
+  let status = row ? label(streamStates, row.state) : "未记录";
+  if (row?.state === "ready") status = valid ? "已采样" : "数据不全";
+  if (row?.state === "idle") status = "本分钟未见目标请求";
+  return {...w, status, values: valid ? values : null, requests: count(row?.matched),
+    slow: count(row?.slow_requests), errors: count(row?.errors_5xx)};
+}
 
 function showTrend(data) {
+  trendWindows = minuteWindows(data.cri_trend);
+  minuteMode = trendWindows.length > 0;
+  if (minuteMode) {
+    const routes = new Set(trendWindows.flatMap(w => w.rows.map(r => r.route_label)));
+    selectTrend(routes, true);
+    return;
+  }
   // The latest check can also be the newest transition. A repeated read of
   // the same export window replaces the older measurement for that window.
   const records = data.latest ? [data.latest, ...data.incidents] : data.incidents;
   const seen = new Set();
   const routes = new Set();
-  trendWindows = [];
   let enabled = false;
   for (const record of records) {
     const api = record.samples?.find(s => s.source === "api");
@@ -91,37 +132,60 @@ function showTrend(data) {
     trendWindows.push({end, at, span: at - Date.parse(api?.start), rows, minimum: rank?.min_requests});
   }
   trendWindows.sort((a, b) => a.at - b.at);
+  selectTrend(routes, enabled);
+}
+
+function selectTrend(routes, enabled) {
   byID("trend").hidden = !enabled;
+  byID("trend-title").textContent = minuteMode ? "CRI 接口趋势 · 最近 60 分钟" : "接口耗时趋势";
+  byID("trend-note").textContent = minuteMode
+    ? "按完整分钟统计 · 分钟结束时间（UTC）· 耗时（ms）· 滚动窗口的告警样本门槛不影响每分钟读数"
+    : "状态变更与最近检查 · 窗末时间（UTC）· 耗时（ms）";
+  byID("trend-low").hidden = minuteMode;
+  byID("trend-toggle").textContent = minuteMode ? "查看每分钟数值" : "查看各窗数值";
+  byID("trend-rows").className = minuteMode ? "minutes" : "";
   const selected = routeSelect.value;
-  routeSelect.replaceChildren(...[...routes].sort().map(name => new Option(name, name)));
-  if (routes.has(selected)) routeSelect.value = selected;
+  const names = [...routes].sort();
+  if (names.length !== routeSelect.children.length || names.some((v, i) => routeSelect.children[i].value !== v)) {
+    routeSelect.replaceChildren(...names.map(name => new Option(name, name)));
+    if (routes.has(selected)) routeSelect.value = selected;
+  }
   routeSelect.parentElement.hidden = !routes.size;
   byID("trend-empty").hidden = routes.size > 0;
   byID("trend-data").hidden = !routes.size;
   if (routes.size) drawTrend();
+  else {
+    byID("trend-rows").replaceChildren();
+    byID("plot").replaceChildren();
+  }
 }
 
 function drawTrend() {
   const points = trendWindows.map(w => {
+    if (minuteMode) return minutePoint(w, routeSelect.value);
     const row = w.rows.find(r => r.template === routeSelect.value);
     const values = percentiles.map(key => row?.[key + "_ms"]);
     const valid = row?.requests > 0 && values.every(v => Number.isFinite(v) && v >= 0);
     return {...w, values: valid ? values : null, requests: row?.requests, low: valid && row.requests < w.minimum};
   });
-  const body = byID("trend-rows");
-  const headers = body.parentElement.tHead.rows[0].cells;
-  body.replaceChildren();
-  for (const p of points) {
-    const tr = body.insertRow(0);
+  const headers = [minuteMode ? "分钟结束（UTC）" : "时间（UTC）", "请求数", "P50", "P95", "P99",
+    ...(minuteMode ? ["慢请求数", "5xx 数", "采样状态"] : ["样本"])];
+  byID("trend-head").replaceChildren(...headers.map(name => node("th", name)));
+  const rows = points.map(p => {
+    const tr = node("tr");
     const th = node("th");
     th.scope = "row";
     th.append(instant(p.end));
     if (!p.span) th.append("（检查时间）");
     tr.append(th, node("td", p.requests ?? "—"));
     for (const value of p.values || ["—", "—", "—"]) tr.append(node("td", value));
-    tr.append(node("td", !p.values ? "缺失" : p.low ? "低样本" : "达门槛", p.low || !p.values ? "incomplete" : ""));
-    for (const cell of tr.cells) cell.dataset.label = headers[cell.cellIndex].textContent;
-  }
+    if (minuteMode) tr.append(node("td", p.slow ?? "—"), node("td", p.errors ?? "—"));
+    const status = minuteMode ? p.status : !p.values ? "缺失" : p.low ? "低样本" : "达门槛";
+    tr.append(node("td", status, p.low || !p.values ? "incomplete" : ""));
+    headers.forEach((name, i) => { tr.children[i].dataset.label = name; });
+    return tr;
+  });
+  byID("trend-rows").replaceChildren(...rows.reverse());
   plotLatency(points);
 }
 
@@ -179,6 +243,11 @@ function streamRate(n, matched) {
   return pct > 0 && pct < 0.01 ? "<0.01%" : pct.toFixed(2) + "%";
 }
 
+function underMinimum(s) {
+  return s?.state === "ready" && !s.history_gap && Number.isSafeInteger(s.min_requests) &&
+    Number.isSafeInteger(s.matched) && s.matched > 0 && s.matched < s.min_requests;
+}
+
 function streamBlock(s, heading) {
   const panel = node("section", null, "stream");
   const title = node("div", null, "line");
@@ -192,6 +261,11 @@ function streamBlock(s, heading) {
   if (gap) {
     const reason = Object.hasOwn(gapReasons, s.gap_reason) ? gapReasons[s.gap_reason] : "原因未知";
     panel.append(node("p", "历史缺口风险 · " + reason + "。请核对归档与业务序号。", "missing"));
+  }
+
+  if (underMinimum(s)) {
+    panel.append(node("p", "滚动窗口样本不足（" + s.matched + "/" + s.min_requests +
+      " 次）。暂不依据 P95 告警或判定恢复，仍检查 5xx 等信号。", "missing"));
   }
 
   // Missing or stale observations must never become zero latency or a zero error rate.
@@ -289,7 +363,8 @@ function routePanels(record, routes, heading, previous) {
     if (hasSample && Number.isSafeInteger(s.errors_5xx) && s.errors_5xx > 0 && s.errors_5xx <= s.matched) {
       metric += " · 5xx " + streamRate(s.errors_5xx, s.matched);
     }
-    summary.append(node("span", metric, "muted"),
+    if (underMinimum(s)) metric += " · 滚动窗样本不足";
+    summary.append(node("span", metric, underMinimum(s) ? "incomplete" : "muted"),
       node("span", (shared ? "共享通知 " : "通知 ") + label(notifyStates, notice), notice === "failed" ? "alert" : "muted"),
       node("span", "详情", "toggle"));
     if (Array.isArray(route.signals) && route.signals.length) {
@@ -580,6 +655,7 @@ reset.addEventListener("click", () => {
 });
 refresh.addEventListener("click", () => load());
 setInterval(() => {
-  if (!document.hidden && !events.contains(document.activeElement) && !document.activeElement?.closest("#detail .cri-route, #trend")) load(true);
+  if (!document.hidden && !events.contains(document.activeElement) && !document.activeElement?.closest("#detail .cri-route") &&
+      (minuteMode || !document.activeElement?.closest("#trend"))) load(true);
 }, 5000);
 load();

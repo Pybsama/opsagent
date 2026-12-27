@@ -6,8 +6,10 @@ const vm = require("node:vm");
 
 // Exercise the actual dashboard rendering functions with a text-only DOM.
 class Element {
+  constructor(tag) { this.tagName = tag; }
   children = [];
   dataset = {};
+  setAttribute(name, value) { this[name] = value; }
   append(...items) { this.children.push(...items); }
   replaceChildren(...items) { this.children = items; }
   set textContent(value) { this.replaceChildren(String(value)); }
@@ -27,7 +29,8 @@ function getElementById(id) {
   return elements.get(id);
 }
 const dashboard = vm.createContext({
-  document: {getElementById, createElement: () => new Element()},
+  document: {getElementById, createElement: tag => new Element(tag), createElementNS: (_, tag) => new Element(tag)},
+  Option: class { constructor(text, value) { this.text = text; this.value = value; } },
   AbortController, setInterval() {}, setTimeout() {}, clearTimeout() {}, fetch: () => new Promise(() => {})
 });
 vm.runInContext(readFileSync(__dirname + "/dashboard.js", "utf8"), dashboard);
@@ -190,4 +193,70 @@ test("narrow screens show all latest route summaries before opening a chart", ()
   } finally {
     delete dashboard.matchMedia;
   }
+});
+
+const minute = {route_label: "default", state: "ready", matched: 2, p50_ms: 0, p95_ms: 5, p99_ms: 7,
+  slow_requests: 1, errors_5xx: 0};
+const point = (end, ...routes) => ({end: new Date(Date.UTC(2026, 0, 1, 0, end)).toISOString(), routes});
+function trend(routes, selected = "default") {
+  const select = getElementById("trend-route");
+  select.parentElement = new Element();
+  select.value = selected;
+  dashboard.showTrend({incidents: [], cri_trend: routes});
+}
+
+test("UTC minute chart keeps measured zeroes and breaks lines at gaps without inventing observations", () => {
+  trend([point(1, minute), point(2, minute), point(4, minute), point(5, {...minute, state: "partial"}), point(6, minute)]);
+  const rows = getElementById("trend-rows").children;
+  assert.equal(rows.length, 6);
+  assert.match(rows[0].textContent, /2026-01-01 00:06:00 UTC 2 0 5 7 1 0 已采样/);
+  assert.match(rows[1].textContent, /— — — — — — 等待末行写完/);
+  assert.match(rows[3].textContent, /00:03:00 UTC — — — — — — 未记录/);
+  const marks = getElementById("plot").children[1].children;
+  assert.equal(marks.filter(m => m.class === "gap").length, 2);
+  assert.equal(marks.filter(m => m.tagName === "line" && m.class === "p95").length, 1);
+  assert.equal(marks.filter(m => m.tagName === "circle" && m.class === "p50" && m.cy === 128).length, 4);
+});
+
+test("rolling sample protection does not suppress minute values or HTTP errors", () => {
+  const low = {...stream, min_requests: 21, errors_5xx: 1};
+  dashboard.showLatest({stream: low});
+  dashboard.showDetail({cri_routes: [{route_label: "cart", stream: low, status: "alert"}, multi.cri_routes[0]]});
+  for (const id of ["stream", "detail"]) {
+    assert.match(getElementById(id).textContent, /滚动窗口样本不足（20\/21 次）.*仍检查 5xx.*HTTP 5xx 1 5.00%/);
+  }
+  dashboard.showLatest({stream: {...low, min_requests: 20}});
+  assert.doesNotMatch(getElementById("stream").textContent, /样本不足/);
+  trend([point(1, {...minute, matched: 1})]);
+  assert.match(getElementById("trend-rows").textContent, /1 0 5 7 1 0 已采样/);
+});
+
+test("read-only history, late corrections and route selection use the last sixty clock minutes", () => {
+  const second = {...minute, route_label: "pay", p95_ms: 6};
+  trend([point(1, minute), point(61, minute, second)], "pay");
+  assert.equal(getElementById("trend-rows").children.length, 60);
+  assert.match(getElementById("trend-rows").children[0].textContent, /01:01:00 UTC 2 0 6 7/);
+  dashboard.showTrend({incidents: [], cri_trend: [point(61, minute, second), point(61, minute, {...second, state: "idle"})]});
+  assert.equal(getElementById("trend-route").value, "pay");
+  assert.match(getElementById("trend-rows").textContent, /本分钟未见目标请求/);
+  getElementById("trend-route").value = "default";
+  dashboard.drawTrend();
+  assert.match(getElementById("trend-rows").textContent, /2 0 5 7 1 0 已采样/);
+  for (const state of ["partial", "idle", "empty", "history_gap", "stale", "unavailable", "catching_up"]) {
+    const p = dashboard.minutePoint({rows: [{...minute, state}]}, "default");
+    assert.equal(p.values, null);
+    assert.equal(p.requests, null);
+  }
+});
+
+test("switching to legacy journals removes CRI-only columns and keeps Nginx sample rules", () => {
+  trend([point(1, minute)]);
+  getElementById("trend-route").value = "/health";
+  dashboard.showTrend({incidents: [{samples: [{source: "api", start: point(0).end, end: point(1).end,
+    route_ranking: {min_requests: 3, rows: [{template: "/health", requests: 2, p50_ms: 0, p95_ms: 7, p99_ms: 9}]}}]}]});
+  assert.equal(getElementById("trend-head").children.length, 6);
+  assert.match(getElementById("trend-rows").textContent, /2 0 7 9 低样本/);
+  dashboard.showTrend({incidents: []});
+  assert.equal(getElementById("trend").hidden, true);
+  assert.equal(getElementById("plot").children.length, 0);
 });

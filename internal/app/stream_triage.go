@@ -56,7 +56,13 @@ func (e incident) streamAdvice() *streamTriage {
 	known := fmt.Sprintf("%d 分钟内 %d 条匹配请求，P95 为 %d ms，%d 条达到 %d ms，%d 条返回 5xx。",
 		v.WindowMinutes, v.Matched, v.P95MS, v.Slow, v.ThresholdMS, v.Errors)
 	switch {
-	case v.P95MS >= v.ThresholdMS:
+	case v.smallSample() && e.Status == "incomplete":
+		return &streamTriage{
+			Known:     known,
+			Unknown:   fmt.Sprintf("样本不足 %d 条，暂不判断 P95 是否异常或已恢复。", v.MinRequests),
+			NextCheck: "核对当前窗口请求量与筛选条件。仍可查看单次慢请求和每分钟耗时。",
+		}
+	case !v.smallSample() && v.P95MS >= v.ThresholdMS:
 		return &streamTriage{
 			Known:     known,
 			Unknown:   "仅凭窗口 P95 无法判断一条慢请求在哪一步等待。",
