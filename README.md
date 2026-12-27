@@ -44,7 +44,7 @@ go run github.com/sky-bai/opsagent/cmd/opsagent@v0.5.0 -case slow
 
 **可选模型排序**　[用三组虚构告警验证云端排序，查看模型接入和预算设置](docs/monitor-ai.md)。默认关闭模型调用，演练脚本从源码目录运行。
 
-**容器日志与断点续读**　[按时间窗分析 CRI，或从上次的位置接着读](examples/cri)。支持 Linux 和 macOS 上的本地文件，无需集群权限。
+**容器日志与断点续读**　[按时间窗分析 CRI，或从上次的位置接着读](examples/cri)。支持 Linux 和 macOS 上的本地文件，无需集群权限。源码版 `tail` 的每批报告还会显示剩余字节数、追平状态和本批匹配日志的消费延迟。
 
 **业务结果与运行开销**　[复现 HTTP 200 下的业务失败](examples/outcomes) · [查看 CPU、内存与耗时实测](docs/resources.md)。原生包内含业务结果样例，测量脚本在源码仓库中。
 

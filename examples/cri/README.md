@@ -83,6 +83,37 @@ read_orders
   --max-bytes 200 --every 5s --max-batches 2
 ```
 
+### 观察积压与消费延迟
+
+`tail --source cri` 和 `tail --source outcomes` 每批都输出顶层 `reader` 对象，即使 `result` 为空也可查看读取进度。
+
+| `reader` 字段 | 如何解读 |
+| --- | --- |
+| `snapshot_bytes`、`backlog_bytes` | 本批读取时的文件大小，以及该大小减去 `end_offset` 后的剩余字节数。含未换行的末行，未计入快照之后的追加。 |
+| `state` | `caught_up` 已读完快照，`partial` 等待末行补齐，`catching_up` 本轮可继续读取，`batch_limit` 仍有积压但已到本轮上限。 |
+| `batch`、`max_batches` | 本轮第几批（从 1 开始）及批数上限。单次读取为 1/1。 |
+| `observed_at`、`lag_ms`、`oldest_lag_ms` | 解析后、输出前的 UTC 时间（RFC3339Nano），以及该时间距本批最新、最早匹配事件的整毫秒数，向下取整。CRI 使用外层时间。 |
+| `lag_status` | `ok` 时两项延迟有效。`empty` 无完整行，`no_match` 全被过滤，`future_timestamp` 有匹配事件时间晚于观测时间。后三种情况下两项延迟均为 `null`。 |
+| `checkpoint_state` | 本批开始时没有检查点（`new`）、从已有检查点续读（`resumed`），或检测到轮转、截断后重置（`reset`）。当前批次的提交发生在输出之后。 |
+
+用同一检查点连续读取五次，只匹配 POST。前三批各读入一条匹配请求，第四批读过 GET，第五批空读。
+
+```sh
+(
+  set -e
+  demo=$(mktemp -d)
+  for i in 1 2 3 4 5; do
+    ./opsagent tail --source cri --service orders-api --file examples/cri/requests.cri \
+      --outcome-map examples/outcomes/orders-map.json --checkpoint "$demo/reader.cursor" \
+      --method POST --max-bytes 200
+  done
+  rm "$demo/reader.cursor"
+  rmdir "$demo"
+)
+```
+
+观察 `backlog_bytes` 依次变为 436、282、137、0、0。第四批已追平，但 `lag_status` 为 `no_match`，第五批为 `empty`。样例时间固定，回放旧日志时即使积压为零，事件也可能很旧。延迟受写入端和读取端时钟偏差影响，不能据此推算请求耗时或未读行的等待时间。
+
 ### 检查点与重放
 
 每批解析和标准输出写入成功后，程序重新检查文件，使用同目录临时文件同步后原子替换检查点。输出后、提交前中断可能造成重复，消费者应能处理重放。进程不确认下游是否已持久化。
@@ -104,5 +135,9 @@ The incremental example runs `tail` four times on Linux or macOS. Expect 2 rows,
 With `--every`, both sources support adaptive catch-up. After a successful checkpoint commit, the reader starts another batch immediately if `more` is true and `end_offset > start_offset`. Each batch emits one JSON line. The reader waits for the configured interval after it catches up or reaches the round limit. The default is eight batches including the first. Use `--max-batches` (1–8, requires `--every`) to lower this limit. Set it to 1 to wait after every batch. These limits bound work per round without imposing a hard CPU or memory cap.
 
 The [catch-up example](#持续读取与自适应追平) uses a fresh checkpoint and 200 bytes per batch. It emits two one-row summaries, waits five seconds, then emits two more. Press Ctrl+C to stop.
+
+Both sources emit a top-level `reader` object even for an empty batch. In the [five-read example](#观察积压与消费延迟), `backlog_bytes` drops from 436 to 282, 137, 0 and 0. It equals `snapshot_bytes - end_offset`, including any unfinished final line. Later appends appear in a subsequent snapshot. The one-based `batch` and `max_batches` describe the current round. The `state` field distinguishes `caught_up`, `partial`, `catching_up` and `batch_limit`. The last state means bytes remain but this round has used its batch allowance.
+
+The reader samples `observed_at` in UTC after parsing and before output. When `lag_status` is `ok`, `lag_ms` and `oldest_lag_ms` measure the ages of the newest and oldest matching events in this batch, rounded down to whole milliseconds. Clock skew and historical replays affect both values. Both are null for `no_match` (the fourth read filters out the GET), `empty` (the fifth read) or `future_timestamp`. The incoming `checkpoint_state` is `new`, `resumed` or `reset`. It cannot confirm the current batch's commit.
 
 Use a separate trusted persistent local directory per concurrent consumer. A nonblocking directory lock protects the private 0600 checkpoint. It stores file identity, offset and digests, with no raw logs or plaintext paths. Changing the source path, service, format, filters or mapping requires a fresh checkpoint. Keep it across restarts. Missing logs or invalid checkpoints fail closed. A missing checkpoint starts from zero. Output precedes atomic checkpoint replacement, so interruption can replay a batch. Rotation or detected truncation resets the offset with a gap warning. The old file is not drained. A truncate-and-regrow that preserves the last 256 bytes before the cursor can go unnoticed.

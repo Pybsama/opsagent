@@ -9,6 +9,7 @@ on:
       - 'scripts/continuous_write.py'
       - 'scripts/test_continuous_write.py'
       - 'internal/app/tail.go'
+      - 'internal/app/tail_reader.go'
       - 'internal/logcursor/**'
 
 permissions:

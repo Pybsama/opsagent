@@ -17,13 +17,14 @@ import (
 // Output contains only byte offsets and aggregate data. Never marshal Batch,
 // which contains the private log bytes, or the options, which include paths.
 type tailReport struct {
-	Source  string `json:"source"`
-	Start   int64  `json:"start_offset"`
-	End     int64  `json:"end_offset"`
-	More    bool   `json:"more"`
-	Partial bool   `json:"partial"`
-	Gap     string `json:"gap,omitempty"`
-	Result  any    `json:"result"`
+	Source  string            `json:"source"`
+	Start   int64             `json:"start_offset"`
+	End     int64             `json:"end_offset"`
+	More    bool              `json:"more"`
+	Partial bool              `json:"partial"`
+	Gap     string            `json:"gap,omitempty"`
+	Reader  tailReaderMetrics `json:"reader"`
+	Result  any               `json:"result"`
 }
 
 const maxTailBatches = 8
@@ -105,7 +106,7 @@ func (c tailConfig) consumeRound(ctx context.Context, out io.Writer) error {
 		var more bool
 		err := logcursor.Consume(ctx, c.cursor, func(b logcursor.Batch) error {
 			more = b.More && b.End > b.Start
-			return c.emit(ctx, b, out)
+			return c.emit(ctx, b, i+1, out)
 		})
 		if err != nil || !more {
 			return err
@@ -114,8 +115,9 @@ func (c tailConfig) consumeRound(ctx context.Context, out io.Writer) error {
 	return nil
 }
 
-func (c tailConfig) emit(ctx context.Context, b logcursor.Batch, out io.Writer) error {
+func (c tailConfig) emit(ctx context.Context, b logcursor.Batch, batch int, out io.Writer) error {
 	report := tailReport{Source: c.source, Start: b.Start, End: b.End, More: b.More, Partial: b.Partial, Gap: b.Gap}
+	var summary outcomes.Result
 	if len(b.Data) > 0 {
 		reader := bytes.NewReader(b.Data)
 		if c.source == "cri" {
@@ -123,15 +125,18 @@ func (c tailConfig) emit(ctx context.Context, b logcursor.Batch, out io.Writer) 
 			if err != nil {
 				return err
 			}
+			summary = r.Result
 			report.Result = r
 		} else {
 			r, err := outcomes.ReadBatch(ctx, reader, c.opts.Service, c.opts.Mapping)
 			if err != nil {
 				return err
 			}
+			summary = r
 			report.Result = outcomeReport{Result: r, Signals: outcomeSignals(r.Failure, r.HTTP200Failures, r.Errors5xx, r.Matched)}
 		}
 	}
+	report.Reader = readerMetrics(b, batch, c.maxBatches, summary, time.Now().UTC())
 	data, err := json.Marshal(report)
 	if err != nil {
 		return errors.New("增量汇总编码失败")
