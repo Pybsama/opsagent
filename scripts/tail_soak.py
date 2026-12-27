@@ -1,4 +1,4 @@
-"""Two-hour Linux soak: paced synthetic CRI, live rotations and a restart probe."""
+"""Linux tail soak: paced synthetic CRI, live rotations and a restart probe."""
 import argparse
 from contextlib import ExitStack
 from datetime import datetime, timezone
@@ -168,7 +168,17 @@ def stop(process):
     process.wait()
 
 
+DURATIONS = (20, 3600, 7200)
+
+
+def rotation_plan(seconds):
+    if seconds not in DURATIONS:
+        raise ValueError("unsupported soak duration")
+    return [7] if seconds == 20 else list(range(30, seconds, 60))
+
+
 def run(binary, seconds):
+    plan = rotation_plan(seconds)
     with ExitStack() as stack:
         root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         require(shutil.disk_usage(root).free > seconds * HZ * BLOCK * WIDTH + (256 << 20),
@@ -194,7 +204,6 @@ def run(binary, seconds):
 
         # Rotate within the reader's five-second sleep, away from checkpoint
         # replacement. This measures sustained operation, not mid-commit races.
-        plan = [7] if seconds == 20 else list(range(30, seconds, 60))
         rotations = []
         worst = 0
         start = monotonic()
@@ -252,7 +261,7 @@ def run(binary, seconds):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
-    parser.add_argument("--seconds", type=int, choices=(20, 7200), required=True)
+    parser.add_argument("--seconds", type=int, choices=DURATIONS, required=True)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     result = run(args.binary.resolve(), args.seconds)
