@@ -62,6 +62,7 @@ func criExport(ctx context.Context, path string, opts outcomes.CRIOptions, thres
 }
 
 func diagnoseCRI(ctx context.Context, path string, opts outcomes.CRIOptions, threshold int, asJSON bool, out io.Writer) error {
+	opts.LatencyThresholdMS = threshold
 	r, err := criExport(ctx, path, opts, threshold)
 	if err != nil {
 		return err
@@ -73,6 +74,9 @@ func diagnoseCRI(ctx context.Context, path string, opts outcomes.CRIOptions, thr
 	fmt.Fprintf(&b, "OpsAgent · CRI [%s, %s)\n", r.Start, r.End)
 	fmt.Fprintf(&b, "共 %d 行，筛除 %d 行，窗外 %d 行，窗内 stdout %d 行，stderr %d 行。\n", r.Lines, r.Filtered, r.Outside, r.Stdout, r.Stderr)
 	fmt.Fprintf(&b, "P50 %d ms，P95 %d ms，P99 %d ms\n%s\n", r.P50MS, r.P95MS, r.P99MS, outcomeCounts(r.metrics()))
+	if l := r.LatencyLimit; l != nil {
+		fmt.Fprintf(&b, "请求耗时 >= %d ms 的占比为 %d/%d (%.2f%%)\n", l.ThresholdMS, l.AtOrAbove, r.Matched, l.Rate*100)
+	}
 	if len(r.Signals) > 0 {
 		fmt.Fprintln(&b, strings.Join(r.Signals, "、"))
 	}
