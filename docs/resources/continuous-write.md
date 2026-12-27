@@ -2,6 +2,8 @@
 
 [运行记录](https://github.com/sky-bai/opsagent/actions/runs/52095384070) · [逐轮原始数据](continuous-write.json) · [实测提交 6036aea](https://github.com/sky-bai/opsagent/tree/6036aea602ef1a60898ca343001f24afc7837b50) · [其他资源测量](../resources.md)
 
+> 这是引入连续追平前的历史记录。新版默认行为及同机重测见[自适应追平对照报告](tail-catchup.md)。
+
 2026-12-27 UTC，GitHub Actions，Linux amd64，每个任务有 4 个可用逻辑核。Go 1.27.5，Python 3.12.3。相对 v0.5.0，仅新增压测脚本、测试和工作流，OpsAgent 产品代码相同。
 
 **每秒 5,000 条、每条 160 字节时，默认每批 1 MiB 会持续积压。** 停写后还要 171.01 秒才能读完。增大到 8 MiB 后，追平用时 0.83 秒，单进程峰值内存从 15.64 MiB 变为 23.76 MiB。每秒 100 和 1,000 条的样本中，默认配置均能读完每轮打开时的文件快照。
@@ -63,9 +65,9 @@ Both readers matched every expected batch count, byte range and HTTP 503 count. 
 
 ## 复现
 
-在 [Linux continuous write](https://github.com/sky-bai/opsagent/actions/workflows/continuous-write.yml) 选择 **Run workflow**，选择 `main`，即可重跑三档。每个任务的摘要列出汇总，展开最后一个测量步骤，搜索 `OPSAGENT_RESULT` 可查看包含每次轮询的 JSON。工作流只读仓库，不会自动覆盖本次记录。
+要复现本次双进程测量，请在[实测版本 6036aea](https://github.com/sky-bai/opsagent/tree/6036aea602ef1a60898ca343001f24afc7837b50) 的源码根目录运行下列命令。当前 [Linux continuous write](https://github.com/sky-bai/opsagent/actions/workflows/continuous-write.yml) 会同时构建两个版本并启动四个进程，详情见[新旧版本对照](tail-catchup.md)。
 
-在 Linux 上也可从仓库根目录复现一档，需 Go 和 Python 3。脚本仅使用标准库，在临时目录内生成并清理虚构数据。
+在 Linux 上复现一档需 Go 和 Python 3。脚本仅使用标准库，在临时目录内生成并清理虚构数据。
 
 ```sh
 work=$(mktemp -d)
@@ -75,7 +77,7 @@ CGO_ENABLED=0 GOWORK=off go build -mod=readonly -trimpath -buildvcs=false \
 python3 scripts/continuous_write.py "$work/opsagent" 5000
 ```
 
-脚本在平均写入速率偏差达到 2%、单次追加晚到 500 毫秒及以上、停写后 300 秒内未完成确认、计数不符或重启重放时失败。出现积压本身是有效的测量结果。参见[工作流](../../.github/workflows/continuous-write.yml)、[脚本](../../scripts/continuous_write.py)和[校验测试](../../scripts/test_continuous_write.py)。
+脚本在平均写入速率偏差达到 2%、单次追加晚到 500 毫秒及以上、停写后 300 秒内未完成确认、计数不符或重启重放时失败。出现积压本身是有效的测量结果。参见[工作流](https://github.com/sky-bai/opsagent/blob/6036aea602ef1a60898ca343001f24afc7837b50/.github/workflows/continuous-write.yml)、[脚本](https://github.com/sky-bai/opsagent/blob/6036aea602ef1a60898ca343001f24afc7837b50/scripts/continuous_write.py)和[校验测试](https://github.com/sky-bai/opsagent/blob/6036aea602ef1a60898ca343001f24afc7837b50/scripts/test_continuous_write.py)。
 
 ## 适用范围
 
