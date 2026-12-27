@@ -2,7 +2,15 @@
 
 [复现脚本](../scripts/measure-resources.py) · [Linux 测量工作流](../.github/workflows/resources.yml) · [业务结果演练](../examples/outcomes)
 
-## Linux 持续写入 · Continuous CRI writes
+## 自适应日志追平 · Bounded tail catch-up
+
+[同机对比与复现步骤](resources/tail-catchup.md) · [逐批 JSON](resources/tail-catchup.json) · [GitHub Actions](https://github.com/sky-bai/opsagent/actions/runs/52106303610) · [参数说明](../examples/cri#持续读取与自适应追平)
+
+新版 `tail --every 5s` 默认在有积压时每轮连续读取最多 8 批。每秒 5,000 行、每行 160 字节、每批 1 MiB 的 60 秒实测中，停写后追平用时从 171.42 秒降至 1.18 秒。平均待确认行数减少 89.0%，峰值 RSS 由 15.65 增至 17.86 MiB，总 CPU 时间从 0.90 增至 0.96 秒。旧版在同一台机器上重新测量。
+
+With a 1 MiB batch budget at 5,000 rows/s, post-write drain time fell from 171.42 s to 1.18 s. Peak RSS rose by 2.21 MiB. All 12 readers passed the coverage and clean restart checks. Use `--max-batches 1` with `--every` for the older pacing.
+
+## 追平优化前的 Linux 持续写入 · Historical baseline
 
 [压测报告与复现步骤](resources/continuous-write.md) · [逐轮 JSON](resources/continuous-write.json) · [GitHub Actions](https://github.com/sky-bai/opsagent/actions/runs/52095384070)
 
