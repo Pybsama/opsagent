@@ -88,7 +88,7 @@ def expected_events(end: int) -> int:
     return 1 + 6 * cycles + sum(i <= offset for i in (2, 3, 4, 5, 8, 9))
 
 
-def check_trend(points: list, start: int, end: int) -> None:
+def check_trend(points: list, start: int, end: int, *, partial=False) -> None:
     """Check UTC minute endpoints from max(0, end-59) through end, inclusive."""
     _phase(end)
     oldest = max(0, end - 59)
@@ -97,11 +97,15 @@ def check_trend(points: list, start: int, end: int) -> None:
     for i, point in enumerate(points, oldest):
         stamp = datetime.fromtimestamp(start + 60 * i, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         rows = expected_minute(i - 1)
+        if partial and i == end:
+            for row in rows.values():
+                row.update(state="partial", matched=0, p50_ms=0, p95_ms=0, p99_ms=0,
+                           errors_5xx=0, slow_requests=0)
         if point != dict(end=stamp, routes=[rows[k] for k in LABELS]):
             raise RuntimeError(f"end={end}: incorrect trend point ending at minute {i}")
 
 
-def check_round(report: dict, end: int, first: bool) -> None:
+def check_round(report: dict, end: int, first: bool, *, partial=False, resuming=False) -> None:
     """Check a CLI report against the schedule. Raise RuntimeError on mismatch."""
     phase = _phase(end)
     if type(first) is not bool:
@@ -140,15 +144,28 @@ def check_round(report: dict, end: int, first: bool) -> None:
     for label, row in zip(LABELS, routes):
         require(isinstance(row, dict) and row.get("route_label") == label, "route label")
         status, changed, signals = _transition(label, phase, first)
+        if partial:
+            status, changed, signals = "incomplete", True, []
+        elif resuming:
+            # All routes were incomplete. Idle and low-volume routes still
+            # lack evidence, but their reason for being incomplete changed.
+            changed = True
+            if status == "ok":
+                status = "recovered"
         incident(row, label, status, changed, signals)
         group_changed |= changed
         group_signals.extend(f"{label} · {signal}" for signal in signals)
         stream, metrics = _window(label, minutes)
+        if partial:
+            stream.update(state="partial", matched=0, slow_requests=0, errors_5xx=0,
+                          p95_ms=0, slow_rate=None, error_5xx_rate=None, pending_files=0)
+            del stream["other_requests"]
+            require(row.get("stream", {}).get("other_requests", 0) == 0, label + ".other")
         compare(row.get("stream"), stream, label + ".stream")
         require(not row["stream"].get("gap_reason"), label + ".gap_reason")
         samples = row.get("samples")
-        if stream["state"] == "idle":
-            require("samples" in row and samples in (None, []), label + ".idle samples")
+        if stream["state"] in ("idle", "partial"):
+            require("samples" in row and samples in (None, []), label + ".unexpected samples")
         else:
             require(isinstance(samples, list) and len(samples) == 1 and
                     isinstance(samples[0], dict) and samples[0].get("source") == "cri",

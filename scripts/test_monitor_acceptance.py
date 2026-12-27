@@ -82,3 +82,87 @@ class SoakMonitorTest(unittest.TestCase):
         fetch.return_value = dict(cri_trend=audit.trend, incidents=[])
         with self.assertRaisesRegex(RuntimeError, "restart changed history"):
             check_restart(["opsagent"], "history.db", 8080, audit)
+
+
+def fragment(end):
+    report = sample(end)
+    report.update(status="incomplete", changed=True, signals=[])
+    points = trend(end)
+    for row, point in zip(report["cri_routes"], points[-1]["routes"]):
+        row.update(status="incomplete", changed=True, samples=None, signals=[], missing=["cri"])
+        row["stream"].update(state="partial", matched=0, slow_requests=0, errors_5xx=0,
+                             p95_ms=0, slow_rate=None, error_5xx_rate=None, backlog_bytes=96,
+                             other_requests=0)
+        point.update(state="partial", matched=0, slow_requests=0, errors_5xx=0,
+                     p50_ms=0, p95_ms=0, p99_ms=0)
+    return report, points
+
+
+class PartialSnapshotTest(unittest.TestCase):
+    def interrupted(self, end=47):
+        audit = Audit(START, 60)
+        audit.last = end - 1  # Start with the previous minute already validated.
+        partial, points = fragment(end)
+        audit.accept(partial, dict(latest=partial, incidents=[partial], cri_trend=points), 1000)
+        self.assertEqual(audit.last, end - 1)
+        return audit, partial
+
+    def test_must_reconcile_the_interrupted_window(self):
+        for end in (0, 2, 4, 47, 60):
+            audit, partial = self.interrupted(end)
+            resumed = sample(end)
+            resumed["changed"] = True
+            for row in resumed["cri_routes"]:
+                row["changed"] = True
+                if row["status"] == "ok":
+                    row["status"] = "recovered"
+            audit.accept(resumed, dict(latest=resumed, incidents=[resumed, partial],
+                                       cri_trend=trend(end)), 6000)
+            self.assertEqual(audit.last, end)
+            self.assertEqual(audit.rounds, [[1000, end, 96, 0], [6000, end, 0, 0]])
+
+    def test_partial_inside_a_previously_checked_minute(self):
+        audit = Audit(START, 60)
+        initial = sample(0)
+        audit.accept(initial, dict(latest=initial, incidents=[initial], cri_trend=trend(0)), 0)
+        partial, points = fragment(0)
+        audit.accept(partial, dict(latest=partial, incidents=[partial, initial], cri_trend=points), 5000)
+        resumed = sample(1)
+        resumed["changed"] = True
+        for r in resumed["cri_routes"]:
+            r["changed"] = True
+            if r["status"] == "ok":
+                r["status"] = "recovered"
+        audit.accept(resumed, dict(latest=resumed, incidents=[resumed, partial, initial],
+                                    cri_trend=trend(1)), 10000)
+        self.assertEqual(audit.partial_rounds, [1])
+        self.assertEqual(len(audit.transitions), 17)
+        alert = sample(2)
+        audit.accept(alert, dict(latest=alert, incidents=[alert, resumed, partial, initial],
+                                  cri_trend=trend(2)), 15000)
+        self.assertEqual(len(audit.transitions), 18)
+
+    def test_reject_false_partial_and_bad_progress(self):
+        for key, value in (("backlog_bytes", 0), ("backlog_bytes", 160), ("pending_files", 1),
+                           ("matched", 1), ("history_gap", True), ("state", "unavailable")):
+            partial, points = fragment(0)
+            for row in partial["cri_routes"]:
+                row["stream"][key] = value
+            with self.subTest(key=key), self.assertRaises(RuntimeError):
+                Audit(START, 60).accept(partial, dict(latest=partial, incidents=[partial],
+                                                     cri_trend=points), 1000)
+        partial, points = fragment(0)
+        with self.assertRaises(RuntimeError):
+            Audit(START, 60).accept(partial, dict(latest=partial, incidents=[partial],
+                                                 cri_trend=trend(0)), 1000)
+
+    def test_reject_persistent_partial_and_missing_recovery(self):
+        audit, partial = self.interrupted()
+        with self.assertRaises(RuntimeError):
+            audit.accept(partial, dict(latest=partial, incidents=[partial],
+                                       cri_trend=fragment(47)[1]), 6000)
+        for end in (47, 48):
+            normal = sample(end)
+            with self.assertRaises(RuntimeError):
+                audit.accept(normal, dict(latest=normal, incidents=[partial],
+                                          cri_trend=trend(end)), 6000)

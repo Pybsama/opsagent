@@ -71,10 +71,14 @@ def report_end(report, start, minutes):
     sample = (routes[0].get("samples") or [None])[0]
     require(sample is not None, f"cart sample missing: {routes[0]['stream']['state']}")
     stamp = sample["end"]
-    delta = datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp() - start
-    require(delta % 60 == 0 and 0 <= delta <= minutes * 60, "unexpected minute boundary")
     require(all(s["end"] == stamp for r in routes for s in r["samples"] or []),
             "different minute boundaries")
+    return minute_index(stamp, start, minutes)
+
+
+def minute_index(stamp, start, minutes):
+    delta = datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp() - start
+    require(delta % 60 == 0 and 0 <= delta <= minutes * 60, "unexpected minute boundary")
     return int(delta // 60)
 
 
@@ -86,26 +90,52 @@ class Audit:
         self.transitions = []
         self.incidents = []
         self.trend = []
+        self.pending = None
+        self.partial_rounds = []
+        self.expected_changes = 0
 
     def accept(self, report, seen, elapsed_ms):
-        end = report_end(report, self.start, self.minutes)
-        require(end in (self.last, self.last + 1) and end >= 0, "missed or reversed minute")
-        check_round(report, end, end != self.last)
         routes = report["cri_routes"]
         stream = routes[0]["stream"]
+        partial = stream["state"] == "partial"
+        if partial:
+            # EOF can fall inside the writer's current 160-byte row. This
+            # report has no samples. Its minute is in the dashboard trend.
+            require(self.pending is None, "partial persisted across polls")
+            require(0 < stream["backlog_bytes"] < WIDTH, "invalid partial length")
+            end = minute_index(seen["cri_trend"][-1]["end"], self.start, self.minutes)
+        else:
+            end = report_end(report, self.start, self.minutes)
+        require(end in (self.last, self.last + 1) and end >= 0, "missed or reversed minute")
+        require(self.pending is None or end >= self.pending, "partial moved backwards")
+        check_round(report, end, end != self.last, partial=partial, resuming=self.pending is not None)
         require(all(r["stream"][key] == stream[key] for r in routes
                     for key in ("backlog_bytes", "pending_files")), "different reader progress")
+        require(partial or stream["backlog_bytes"] == stream["pending_files"] == 0,
+                "complete report has pending bytes")
         require(seen["latest"] == report, "dashboard and CLI disagree")
-        check_trend(seen["cri_trend"], self.start, end)
+        check_trend(seen["cri_trend"], self.start, end, partial=partial)
         if report["changed"]:
             self.incidents.insert(0, report)
             del self.incidents[100:]  # journal historyLimit, independent of the 60-minute chart
         self.transitions.extend([end, r["route_label"], r["status"]] for r in routes if r["changed"])
-        require(len(self.transitions) == expected_events(end), f"end={end}: transition count")
+        if partial:
+            self.partial_rounds.append(len(self.rounds))
+        if partial or self.pending is not None:
+            # Every route changes when the shared stream becomes partial,
+            # and again when evidence returns. Count each affected route.
+            self.expected_changes += len(routes)
+        elif end != self.last:
+            prior = expected_events(self.last) if self.last >= 0 else 0
+            self.expected_changes += expected_events(end) - prior
+        require(len(self.transitions) == self.expected_changes, f"end={end}: transition count")
         require(seen["incidents"] == self.incidents, f"end={end}: journal differs from transitions")
         self.rounds.append([elapsed_ms, end, stream["backlog_bytes"], stream["pending_files"]])
         self.trend = seen["cri_trend"]
-        self.last = end
+        # Never advance the complete-minute watermark on a fragment.
+        self.pending = end if partial else None
+        if not partial:
+            self.last = end
 
 
 def check_restart(cmd, db, port, audit):
@@ -134,8 +164,33 @@ def check_restart(cmd, db, port, audit):
                 saved["incidents"] == audit.incidents, "restart changed history")
 
 
+def check_fragment(binary):
+    """Split one seed inside a row. A restart must count all 100 rows exactly once."""
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+        cmd = command(binary, root) + ["--once"]
+        now = time()
+        if now % 60 > 50:
+            sleep(61 - now % 60)
+        start = int(time() // 60) * 60
+        seed = block(start, -1, 0)
+        split = 50 * WIDTH + 96
+        for i, chunk in enumerate((seed[:split], seed[split:], b"")):
+            with (root / "orders.log").open("ab") as log:
+                require(log.write(chunk) == len(chunk), "short probe write")
+            p = subprocess.run(cmd, env=ENV, capture_output=True, timeout=5)
+            require(p.returncode == 1, "expected incomplete fragment or low-volume route")
+            report = json.loads(p.stdout)
+            check_round(report, 0, i == 0, partial=i == 0, resuming=i == 1)
+            for row in report["cri_routes"]:
+                stream = row["stream"]
+                require(stream["backlog_bytes"] == (96 if i == 0 else 0) and
+                        stream["pending_files"] == 0, "fragment did not drain")
+
+
 def run(binary, minutes=10):
     require(minutes in (10, 60, 120), "expected 10, 60 or 120 minutes")
+    check_fragment(binary)
     seconds = minutes * 60
     total = seconds * TICKS
     with ExitStack() as stack:
@@ -199,6 +254,7 @@ def run(binary, minutes=10):
                     clock_ticks=ticks, sample_columns=SAMPLE[:-1] + ["history_bytes"],
                     round_columns=["elapsed_ms", "end_minute", "backlog_bytes", "pending_files"],
                     runtime=summarize(samples, audit.rounds, ticks), restart_verified=True,
+                    fragment_probe_verified=True, partial_rounds=audit.partial_rounds,
                     transitions=audit.transitions, samples=samples, rounds=audit.rounds,
                     cri_trend=audit.trend)
 
