@@ -1,0 +1,58 @@
+name: Linux continuous write
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/continuous-write.yml'
+      - 'scripts/continuous_write.py'
+      - 'scripts/test_continuous_write.py'
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    name: CRI / ${{ matrix.rate }} rows per second
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        rate: [100, 1000, 5000]
+    env:
+      CGO_ENABLED: '0'
+      GOWORK: 'off'
+      GOTOOLCHAIN: local
+      RATE: ${{ matrix.rate }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Check the measurement harness and build the CLI
+        run: |
+          python3 -B -m unittest discover -s scripts -p test_continuous_write.py
+          go mod download
+          go mod verify
+          go build -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w' -o "$RUNNER_TEMP/opsagent" ./cmd/opsagent
+      - name: Compare two independent readers on one synthetic stream
+        run: |
+          python3 scripts/continuous_write.py "$RUNNER_TEMP/opsagent" "$RATE" > "$RUNNER_TEMP/load.json"
+          jq -c --arg sha "$(git rev-parse HEAD)" --arg go "$(go version)" \
+            --arg python "$(python3 --version)" --arg kernel "$(uname -sr)" \
+            --argjson cpus "$(nproc)" --arg image "$ImageVersion" \
+            '. + {sha: $sha, go: $go, python: $python, kernel: $kernel, cpus: $cpus, image: $image}' \
+            "$RUNNER_TEMP/load.json" > "$RUNNER_TEMP/result.json"
+          echo "OPSAGENT_RESULT $(cat "$RUNNER_TEMP/result.json")"
+          {
+            echo "### $RATE rows/s · 60 seconds"
+            echo '```json'
+            jq 'del(.readers[].polls, .poll_columns)' "$RUNNER_TEMP/result.json"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
