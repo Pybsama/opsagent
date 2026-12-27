@@ -4,6 +4,8 @@
 
 ## 八接口监控 · Eight-route monitor
 
+[连续一小时](resources/monitor-hour.md) · [原始数据](resources/monitor-hour.json) · [升级与回退演练](resources/monitor-upgrade.md)。同一进程监控 8 个接口，新增 720 万条合成请求，单核平均占用 0.9381%，RSS 高水位 18.82 MiB。末尾保留 60 个完整分钟，重启验证通过。
+
 [10 分钟验收](resources/monitor-acceptance.md) · [原始数据](resources/monitor-acceptance.json)。同一份合成日志每秒新增约 2,000 条，8 个接口共用一个读取进程。121 轮报告和看板一致，重启后保留全部 7 次变化。单核平均占用 0.5733%，RSS 高水位 17.14 MiB。下面的 `tail` 测试仅覆盖增量读取，两组工作负载不同。
 
 ## Linux 持续写入与轮转 · Sustained writes and rotation
