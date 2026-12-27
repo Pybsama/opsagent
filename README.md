@@ -46,6 +46,8 @@ go run github.com/sky-bai/opsagent/cmd/opsagent@v0.5.0 -case slow
 
 **容器日志与断点续读**　[按时间窗分析 CRI，或从上次的位置接着读](examples/cri)。支持 Linux 和 macOS 上的本地文件，无需集群权限。源码版 `tail` 的每批报告还会显示剩余字节数、追平状态和本批匹配日志的消费延迟。
 
+[轮转后续读与历史缺口](examples/cri#轮转后续读与历史缺口) · [七组对照结果](docs/resources/rotation-recovery.md)
+
 **业务结果与运行开销**　[复现 HTTP 200 下的业务失败](examples/outcomes) · [查看 CPU、内存与耗时实测](docs/resources.md)。原生包内含业务结果样例，测量脚本在源码仓库中。
 
 **自动监控**　[用虚构数据体验告警与恢复](docs/monitor.md)，或[回放 MySQL、Redis 和 RabbitMQ 采样](examples/sources)。下载并解压后运行以下命令，再打开[本机控制台](http://127.0.0.1:8787/)。演练不需要密钥。

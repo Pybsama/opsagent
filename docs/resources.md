@@ -2,7 +2,15 @@
 
 [复现脚本](../scripts/measure-resources.py) · [Linux 测量工作流](../.github/workflows/resources.yml) · [业务结果演练](../examples/outcomes)
 
-## Linux 日志轮转 · Log rotation under load
+## 轮转续读同机对照 · Paired rotation recovery
+
+[七组结果与复现步骤](resources/rotation-recovery.md) · [逐批 JSON](resources/rotation-recovery.json) · [GitHub Actions](https://github.com/sky-bai/opsagent/actions/runs/52114645683)
+
+启用 `--archive-prefix` 后，重命名、删除重建、带积压轮转与停机轮转四组从有缺失变为全部读完。两组对照仍完整。原地截断组仍缺 81,500 条，历史缺口警告保留至重启之后。
+
+With archive recovery enabled, six workloads reached full coverage. The truncation run still missed rows and retained a warning across restart.
+
+## 单文件轮转历史基线 · Original rotation baseline
 
 [七组结果与复现步骤](resources/log-rotation.md) · [逐批数据与缺失序号](resources/log-rotation.json) · [GitHub Actions](https://github.com/sky-bai/opsagent/actions/runs/52111167019)
 
