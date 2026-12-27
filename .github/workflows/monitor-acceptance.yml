@@ -2,6 +2,13 @@ name: Linux CRI monitor acceptance
 
 on:
   workflow_dispatch:
+    inputs:
+      minutes:
+        description: Continuous monitoring time in minutes
+        required: true
+        type: choice
+        default: '60'
+        options: ['10', '60', '120']
   pull_request:
     branches: [main]
     paths:
@@ -14,10 +21,11 @@ permissions:
 
 jobs:
   accept:
-    name: Eight routes / ten minutes
+    name: Eight routes / ${{ inputs.minutes || '10' }} minutes
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: ${{ inputs.minutes == '120' && 145 || inputs.minutes == '60' && 85 || 20 }}
     env:
+      MINUTES: ${{ inputs.minutes || '10' }}
       CGO_ENABLED: '0'
       GOWORK: 'off'
       GOTOOLCHAIN: local
@@ -39,7 +47,7 @@ jobs:
       - name: Check live reports, minute history and restart
         run: |
           data="$RUNNER_TEMP/acceptance.json"
-          python3 -B scripts/monitor_acceptance.py "$RUNNER_TEMP/opsagent" --output "$data"
+          python3 -B scripts/monitor_acceptance.py "$RUNNER_TEMP/opsagent" --minutes "$MINUTES" --output "$data"
           jq -ec --arg sha "$(git rev-parse HEAD)" --arg go "$(go version)" \
             --arg python "$(python3 --version)" --arg kernel "$(uname -sr)" \
             --argjson cpus "$(nproc)" --arg image "$ImageVersion" \
@@ -52,7 +60,7 @@ jobs:
           jq -r '.rounds | range(0; length; 30) as $i | "MONITOR_ROUNDS " + (.[$i:$i+30] | tojson)' "$data"
           jq -r '.cri_trend[] | "MONITOR_POINT " + tojson' "$data"
           {
-            echo '### CRI monitor · synthetic ten-minute workload'
+            echo "### CRI monitor · synthetic $MINUTES-minute workload"
             echo '```json'
             jq . "$RUNNER_TEMP/summary.json"
             echo '```'

@@ -1,5 +1,6 @@
 """Independent expectations for the eight-route CRI acceptance run."""
 
+from datetime import datetime, timezone
 import math
 
 LABELS = ("cart", "catalog", "checkout", "lookup", "orders", "pay", "profile", "search")
@@ -9,8 +10,10 @@ HTTP = "业务结果导出中 5xx 比例偏高"
 
 def expected_minute(i: int) -> dict:
     """Return all eight complete streamMinuteRow objects, including route_label."""
-    if type(i) is not int or not -1 <= i <= 9:
-        raise ValueError("minute must be -1 through 9")
+    if type(i) is not int or not -1 <= i < 120:
+        raise ValueError("minute must be -1 through 119")
+    if i >= 0:
+        i %= 10
     blocks = 1 if i == -1 else 1200
     counts = dict.fromkeys(LABELS, 15 * blocks)
     counts["lookup"] = 1
@@ -70,10 +73,39 @@ def _transition(label, end, first):
     return "ok", False, []
 
 
+def _phase(end):
+    if type(end) is not int or not 0 <= end <= 120:
+        raise ValueError("end must be 0 through 120")
+    # Only the seed causes lookup's first incomplete transition.
+    return 0 if end == 0 else (end - 1) % 10 + 1
+
+
+def expected_events(end: int) -> int:
+    """Cumulative journal entries through this minute's first report."""
+    _phase(end)
+    # One seed and six changes per cycle. Each occurs in a different round.
+    cycles, offset = divmod(end, 10)
+    return 1 + 6 * cycles + sum(i <= offset for i in (2, 3, 4, 5, 8, 9))
+
+
+def check_trend(points: list, start: int, end: int) -> None:
+    """Check UTC minute endpoints from max(0, end-59) through end, inclusive."""
+    _phase(end)
+    oldest = max(0, end - 59)
+    if not isinstance(points, list) or len(points) != end - oldest + 1:
+        raise RuntimeError(f"end={end}: wrong trend length")
+    for i, point in enumerate(points, oldest):
+        stamp = datetime.fromtimestamp(start + 60 * i, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        rows = expected_minute(i - 1)
+        if point != dict(end=stamp, routes=[rows[k] for k in LABELS]):
+            raise RuntimeError(f"end={end}: incorrect trend point ending at minute {i}")
+
+
 def check_round(report: dict, end: int, first: bool) -> None:
     """Check a CLI report against the schedule. Raise RuntimeError on mismatch."""
-    if type(end) is not int or not 0 <= end <= 10 or type(first) is not bool:
-        raise ValueError("expected end in 0..10 and a boolean first")
+    phase = _phase(end)
+    if type(first) is not bool:
+        raise ValueError("first must be a boolean")
     minutes = [expected_minute(i) for i in range(max(-1, end - 5), end)]
 
     def require(condition, field):
@@ -107,7 +139,7 @@ def check_round(report: dict, end: int, first: bool) -> None:
     group_changed = False
     for label, row in zip(LABELS, routes):
         require(isinstance(row, dict) and row.get("route_label") == label, "route label")
-        status, changed, signals = _transition(label, end, first)
+        status, changed, signals = _transition(label, phase, first)
         incident(row, label, status, changed, signals)
         group_changed |= changed
         group_signals.extend(f"{label} · {signal}" for signal in signals)
