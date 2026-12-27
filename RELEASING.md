@@ -39,6 +39,8 @@ docker run --rm --pull=never --network=none --read-only --cap-drop=ALL \
 
 ## Upgrade · 升级与回退
 
+[用两个发布包验证升级与回退 · Offline upgrade check](docs/resources/monitor-upgrade.md)
+
 **v0.7.0 · 多接口与趋势** 停止监控后，备份原程序和历史库。单接口沿用原配置时可继续读取旧库。趋势只可利用仍保留的分钟统计，过去未记录的其他接口请求无法补算。改用多接口、更换别名或方法路径、调整 `--cri-min-requests` 时另建历史库。仅调整接口顺序可沿用原库。原有服务、日志路径、窗口、延迟阈值、归档规则、消息模式和映射内容仍须与历史库匹配。旧程序可能无法读取新版写入的计数，回退时应同时恢复备份，并核对备份以后可能重复读取的范围。
 
 Stop the monitor and back up both the executable and its history before upgrading. An unchanged single-route setup can reuse its database. Use a fresh history when switching modes, changing route identity or changing the sample minimum. Reordering routes is safe. Restore the matching backup on rollback and reconcile any replayed records. [Examples · 演练](docs/cri-follow.md)
