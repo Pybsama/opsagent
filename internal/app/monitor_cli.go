@@ -19,6 +19,7 @@ import (
 )
 
 type monitorConfig struct {
+	stream                              streamConfig
 	ranking                             *nginxlog.RouteRanking
 	rankMin, rankLimit                  int
 	thinking                            string
@@ -43,7 +44,8 @@ func parseMonitor(ctx context.Context, args []string, out io.Writer) (monitorCon
 	bindAPIP95(fs, &c.apiP95MS)
 	fs.BoolVar(&c.demo, "demo", false, "只用内置演练数据，禁止外发")
 	live := fs.Bool("live", false, "允许读取已授权的实例或固定日志导出")
-	singleString(fs, &c.cri, "cri-file", "单服务 CRI 固定导出，不能与其他日志源同用")
+	singleString(fs, &c.cri, "cri-file", "单服务 CRI 文件，默认固定导出，不能与其他日志源同用")
+	c.stream.bind(fs)
 	singleString(fs, &c.method, "method", "CRI 请求方法（精确匹配）")
 	singleString(fs, &c.service, "service", "非敏感服务标签，通知会包含此标签")
 	sources := fs.String("sources", "", "逗号分隔 mysql,redis,rabbitmq,aliyun")
@@ -72,6 +74,9 @@ func parseMonitor(ctx context.Context, args []string, out io.Writer) (monitorCon
 		return c, err
 	}
 	usage := errors.New("监控参数不匹配，请用 monitor --demo --once 或查看 monitor -h")
+	if err := c.configureStream(fs); err != nil {
+		return c, err
+	}
 	if hasFlag(fs, "rank-routes", "rank-min-requests", "rank-limit") {
 		if templates == "" || c.nginx == "" || c.route != "" || c.demo {
 			return c, usage
@@ -184,7 +189,7 @@ func (reg *Registry) monitorCLI(ctx context.Context, args []string, out io.Write
 		scope += fmt.Sprintf("/nginx=%x", sha256.Sum256([]byte(c.route+"\x00"+c.window.String())))
 	}
 	if c.cri != "" {
-		scope += c.criScope()
+		scope += c.criScope() + c.stream.scope(c.cri)
 	}
 	if c.apiP95MS != 0 {
 		reg = reg.withAPIP95(c.apiP95MS)
@@ -199,6 +204,7 @@ func (reg *Registry) monitorCLI(ctx context.Context, args []string, out io.Write
 	}
 	defer j.close()
 	m := monitor{cfg: c, journal: j, reg: reg, send: notify.Send}
+	defer m.session.Close()
 	run := func(ctx context.Context) error { return m.run(ctx, out) }
 	if c.port != 0 {
 		return j.serveDashboard(ctx, c.port, run)
@@ -210,11 +216,18 @@ func (reg *Registry) monitorCLI(ctx context.Context, args []string, out io.Write
 func (m *monitor) run(ctx context.Context, out io.Writer) error {
 	enc := json.NewEncoder(out)
 	for round := 0; ctx.Err() == nil; round++ {
-		samples, missing := m.collect(ctx, round)
+		var samples []sourceSample
+		var missing []string
+		var stream *streamView
+		if m.cfg.stream.follow {
+			samples, missing, stream = m.streamRound(ctx, time.Now().UTC().Truncate(time.Minute))
+		} else {
+			samples, missing = m.collect(ctx, round)
+		}
 		if ctx.Err() != nil {
 			return nil
 		}
-		e, err := m.evaluate(ctx, time.Now().UTC(), samples, missing)
+		e, err := m.evaluateRound(ctx, time.Now().UTC(), samples, missing, stream)
 		if err != nil {
 			return err
 		}

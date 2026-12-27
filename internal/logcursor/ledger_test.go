@@ -28,6 +28,7 @@ func TestLedgerRoundTrip(t *testing.T) {
 	dir, err := os.Open(filepath.Dir(o.Checkpoint))
 	check(t, err)
 	defer dir.Close()
+	target := ledgerTarget{path: o.Checkpoint, dir: dir}
 	source, err := os.Stat(o.Path)
 	check(t, err)
 	first := ledgerFixture(maxFiles)
@@ -35,14 +36,14 @@ func TestLedgerRoundTrip(t *testing.T) {
 	first.Files[0].Tail = sha256.Sum256([]byte("private-record\n"))
 	first.Gap = "missing_archive"
 	binding := first.Files[0].Source
-	prev, err := loadLedger(o.Checkpoint, binding, source)
+	prev, err := target.load(binding, source)
 	check(t, err)
 	if !prev.equal(ledger{}) {
 		t.Fatal("expected missing checkpoint")
 	}
 	write := func(from, to ledger) {
 		t.Helper()
-		check(t, commitLedger(context.Background(), dir, o.Checkpoint, from, to, func() bool { return true }))
+		check(t, target.commit(context.Background(), from, to, func() bool { return true }))
 	}
 	write(prev, first)
 	info, err := os.Stat(o.Checkpoint)
@@ -50,7 +51,7 @@ func TestLedgerRoundTrip(t *testing.T) {
 	if info.Mode().Perm() != 0600 || bytes.Contains(contents(t, o.Checkpoint), []byte("private-")) {
 		t.Fatal("unexpected permissions or plaintext")
 	}
-	got, err := loadLedger(o.Checkpoint, binding, source)
+	got, err := target.load(binding, source)
 	check(t, err)
 	if !first.equal(got) {
 		t.Fatal("checkpoint did not preserve file order, offsets or gap")
@@ -64,15 +65,15 @@ func TestLedgerRoundTrip(t *testing.T) {
 	write(got, ledger{Files: got.Files[1:], Gap: "truncated"})
 	replaced, err := os.Stat(o.Checkpoint)
 	check(t, err)
-	got, err = loadLedger(o.Checkpoint, binding, source)
+	got, err = target.load(binding, source)
 	check(t, err)
 	if os.SameFile(idle, replaced) || !got.equal(ledger{Files: first.Files[1:], Gap: first.Gap}) {
 		t.Fatal("expected atomic replacement preserving the original gap")
 	}
-	if _, err := loadLedger(o.Checkpoint, sha256.Sum256(nil), nil); err != errCheckpoint {
+	if _, err := target.load(sha256.Sum256(nil), nil); err != errCheckpoint {
 		t.Fatal("accepted other source")
 	}
-	if _, err := loadLedger(o.Checkpoint, binding, replaced); err != errCheckpoint {
+	if _, err := target.load(binding, replaced); err != errCheckpoint {
 		t.Fatal("checkpoint aliases input")
 	}
 	if _, err := load(o.Checkpoint, binding, nil); err != errCheckpoint {
@@ -82,6 +83,7 @@ func TestLedgerRoundTrip(t *testing.T) {
 
 func TestLedgerValidation(t *testing.T) {
 	o := fixture(t, "")
+	target := ledgerTarget{path: o.Checkpoint}
 	l := ledgerFixture(2)
 	binding := l.Files[0].Source
 	good := l.encode()
@@ -90,7 +92,7 @@ func TestLedgerValidation(t *testing.T) {
 	rejectBytes := func(b []byte) {
 		t.Helper()
 		check(t, os.WriteFile(o.Checkpoint, b, 0600))
-		if _, err := loadLedger(o.Checkpoint, binding, nil); err != errCheckpoint {
+		if _, err := target.load(binding, nil); err != errCheckpoint {
 			t.Fatal("invalid ledger accepted")
 		}
 	}
@@ -114,7 +116,7 @@ func TestLedgerValidation(t *testing.T) {
 	}
 	check(t, os.WriteFile(o.Checkpoint, good, 0600))
 	check(t, os.Chmod(o.Checkpoint, 0644))
-	if _, err := loadLedger(o.Checkpoint, binding, nil); err != errCheckpoint {
+	if _, err := target.load(binding, nil); err != errCheckpoint {
 		t.Fatal("accepted public ledger")
 	}
 }
@@ -124,6 +126,7 @@ func TestLedgerFailedCommit(t *testing.T) {
 	dir, err := os.Open(filepath.Dir(o.Checkpoint))
 	check(t, err)
 	defer dir.Close()
+	target := ledgerTarget{path: o.Checkpoint, dir: dir}
 	old, next := ledgerFixture(2), ledgerFixture(3)
 	check(t, os.WriteFile(o.Checkpoint, old.encode(), 0600))
 	always := func() bool { return true }
@@ -141,7 +144,7 @@ func TestLedgerFailedCommit(t *testing.T) {
 		{context.Background(), old, ledger{}, always, errCheckpoint},
 		{context.Background(), old, ledgerFixture(maxFiles + 1), always, errCheckpoint},
 	} {
-		err := commitLedger(tc.ctx, dir, o.Checkpoint, tc.prev, tc.next, tc.stable)
+		err := target.commit(tc.ctx, tc.prev, tc.next, tc.stable)
 		if !errors.Is(err, tc.want) || !bytes.Equal(contents(t, o.Checkpoint), old.encode()) {
 			t.Fatalf("expected %v without advancing the cursor, got %v", tc.want, err)
 		}

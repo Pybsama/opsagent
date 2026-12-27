@@ -57,9 +57,23 @@ func (l ledger) encode() []byte {
 	return append(b.Bytes(), sum[:]...)
 }
 
-func loadLedger(path string, binding [32]byte, source os.FileInfo) (ledger, error) {
+// The file backend holds the checkpoint directory lock. An external store
+// instead serializes access and compares the previous ledger on commit.
+type ledgerTarget struct {
+	path  string
+	dir   *os.File
+	store LedgerStore
+}
+
+func (t ledgerTarget) load(binding [32]byte, source os.FileInfo) (ledger, error) {
 	size := binary.Size(checkpoint{})
-	b, err := readState(path, source, ledgerHeader+maxFiles*size+sha256.Size)
+	var b []byte
+	var err error
+	if t.store != nil {
+		b, err = t.store.Load()
+	} else {
+		b, err = readState(t.path, source, ledgerHeader+maxFiles*size+sha256.Size)
+	}
 	if err != nil || b == nil {
 		return ledger{}, err
 	}
@@ -79,7 +93,7 @@ func loadLedger(path string, binding [32]byte, source os.FileInfo) (ledger, erro
 	return l, nil
 }
 
-func commitLedger(ctx context.Context, dir *os.File, path string, prev, next ledger, stable func() bool) error {
+func (t ledgerTarget) commit(ctx context.Context, prev, next ledger, stable func() bool) error {
 	if len(next.Files) == 0 {
 		return errCheckpoint
 	}
@@ -91,12 +105,25 @@ func commitLedger(ctx context.Context, dir *os.File, path string, prev, next led
 	if prev.Gap != "" {
 		next.Gap = prev.Gap
 	}
+	if t.store != nil {
+		if !stable() {
+			return errChanged
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var previous []byte
+		if len(prev.Files) != 0 {
+			previous = prev.encode()
+		}
+		return t.store.Commit(previous, next.encode())
+	}
 	var data []byte
 	if !next.equal(prev) {
 		data = next.encode()
 	}
-	return commitState(ctx, dir, path, data, func() bool {
-		saved, err := loadLedger(path, binding, nil)
+	return commitState(ctx, t.dir, t.path, data, func() bool {
+		saved, err := t.load(binding, nil)
 		return err == nil && prev.equal(saved)
 	}, stable)
 }

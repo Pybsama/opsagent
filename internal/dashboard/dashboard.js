@@ -163,10 +163,69 @@ function plotLatency(points) {
 
 routeSelect.addEventListener("change", drawTrend);
 
+const streamStates = {
+  ready: "已追平", catching_up: "正在追平", partial: "等待末行写完",
+  history_gap: "历史可能不完整", unavailable: "读取失败", empty: "暂无匹配请求", stale: "数据已过期"
+};
+const gapReasons = {
+  truncated: "文件截断或内容变化", missing_archive: "找不到归档文件",
+  archive_sequence: "归档编号不连续或顺序不明", archive_changed: "归档内容变化",
+  partial_archive: "归档末行不完整"
+};
+
+function streamBlock(s, heading) {
+  const panel = node("section", null, "stream");
+  const title = node("div", null, "line");
+  const count = n => Number.isSafeInteger(n) && n >= 0;
+  const windowLabel = count(s.window_minutes) && s.window_minutes > 0 ? " · " + s.window_minutes + " 分钟窗口" : "";
+  const gap = s.history_gap || s.state === "history_gap";
+  const complete = s.state === "ready" && !gap;
+  const status = gap ? streamStates.history_gap : label(streamStates, s.state);
+  title.append(node(heading, "CRI 增量监控" + windowLabel), node("span", status, "state " + (complete ? "ok" : "incomplete")));
+  panel.append(title);
+  if (gap) {
+    const reason = Object.hasOwn(gapReasons, s.gap_reason) ? gapReasons[s.gap_reason] : "原因未知";
+    panel.append(node("p", "历史缺口风险 · " + reason + "。请核对归档与业务序号。", "missing"));
+  }
+
+  // Missing or stale observations must never become zero latency or a zero error rate.
+  const valid = count(s.matched) && s.matched > 0 && ["ready", "history_gap"].includes(s.state);
+  const values = node("dl");
+  function metric(name, value, ratio) {
+    const pair = node("div");
+    const dd = node("dd", value);
+    if (ratio) dd.append(node("small", ratio));
+    pair.append(node("dt", name), dd);
+    values.append(pair);
+  }
+  function share(name, n) {
+    if (!valid || !count(n) || n > s.matched) return metric(name, "—");
+    const pct = n * 100 / s.matched;
+    metric(name, n, pct > 0 && pct < 0.01 ? "<0.01%" : pct.toFixed(2) + "%");
+  }
+  metric("匹配请求", valid ? s.matched : "—");
+  metric("P95", valid && count(s.p95_ms) ? s.p95_ms + " ms" : "—");
+  if (count(s.threshold_ms) && s.threshold_ms > 0) {
+    share("耗时 ≥ " + s.threshold_ms + " ms", s.slow_requests);
+  }
+  share("HTTP 5xx", s.errors_5xx);
+  const meta = node("div", null, "meta");
+  // A persistent gap can mask an unreadable file. Zero then means unknown.
+  const progress = n => s.state !== "unavailable" && count(n) && (!gap || valid || n > 0) ? n : "—";
+  meta.append(node("span", "当前文件积压 " + progress(s.backlog_bytes) + " B"),
+    node("span", "待处理文件 " + progress(s.pending_files)));
+  if (valid && !complete) meta.append(node("span", "仅统计已读取的请求", "incomplete"));
+  panel.append(values, meta);
+  return panel;
+}
+
 function showLatest(latest) {
   const bar = byID("latest");
   const summary = bar.querySelector("summary");
   const evidence = byID("evidence");
+  const stream = byID("stream");
+  stream.replaceChildren();
+  if (latest?.stream) stream.append(streamBlock(latest.stream, "h2"));
   bar.hidden = !latest;
   summary.replaceChildren();
   evidence.replaceChildren();
@@ -288,6 +347,7 @@ function showDetail(record) {
   detail.append(title, meta, summary);
   if (record.pending) detail.append(node("p", "事件发生时仍在冷却期，已暂缓处理。", "missing"));
   showSignals(detail, record);
+  if (record.stream) detail.append(streamBlock(record.stream, "h3"));
   if (record.ai) {
     const ranking = node("section", null, "ranking");
     ranking.append(node("h3", "AI 排查顺序"), node("p", "优先核实　" + record.ai.hypothesis));
