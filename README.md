@@ -36,6 +36,8 @@ go run github.com/sky-bai/opsagent/cmd/opsagent@v0.5.0 -case slow
 
 也可[下载 v0.5.0](https://github.com/sky-bai/opsagent/releases/tag/v0.5.0)，按照[安装说明](RELEASING.md)校验并解压，再运行 `./opsagent -case slow`。下载版请看[对应版本手册](https://github.com/sky-bai/opsagent/blob/v0.5.0/docs/guide.md)。
 
+**源码预览**　[用持续追加的容器日志监控一个接口](docs/cri-follow.md)，查看跨批次 P95、慢请求占比、5xx 和日志缺口。
+
 **v0.5.0 新增**　[按 P95 查看慢接口排行和耗时趋势](docs/monitor.md#接口耗时趋势)，用 `--api-p95-ms` 识别持续偏慢。升级 Nginx 监控时请[新建历史库](docs/monitor.md#nginx-监控历史兼容性)。
 
 **联合排查**　[用 v0.5.0 复现一次接口变慢](examples/incident)，对比 Nginx 访问日志，脱敏并关联应用事件、Linux 采样和数据库快照。原生安装包自带示例，离线即可运行。

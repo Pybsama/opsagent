@@ -11,10 +11,12 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sky-bai/opsagent/internal/logcursor"
 	"github.com/sky-bai/opsagent/pkg/notify"
 )
 
 type monitor struct {
+	session    logcursor.Session
 	cfg        monitorConfig
 	reg        *Registry
 	journal    *journal
@@ -25,6 +27,7 @@ type monitor struct {
 }
 
 type incident struct {
+	Stream       *streamView         `json:"stream,omitempty"`
 	AIThinking   string              `json:"ai_thinking,omitempty"`
 	ID           string              `json:"id"`
 	Service      string              `json:"service"`
@@ -140,6 +143,10 @@ func (m *monitor) summarize(at time.Time, samples []sourceSample, missing []stri
 // Only transitions enter the journal. An unavailable source can never clear
 // an alert. Persist cooldown state across restarts when a history file is used.
 func (m *monitor) evaluate(ctx context.Context, at time.Time, samples []sourceSample, missing []string) (incident, error) {
+	return m.evaluateRound(ctx, at, samples, missing, nil)
+}
+
+func (m *monitor) evaluateRound(ctx context.Context, at time.Time, samples []sourceSample, missing []string, stream *streamView) (incident, error) {
 	// Serialize transition detection through persistence, including concurrent
 	// submissions of the same signal before the first response is available.
 	m.evaluateMu.Lock()
@@ -156,10 +163,17 @@ func (m *monitor) evaluate(ctx context.Context, at time.Time, samples []sourceSa
 	if len(prior) > 0 {
 		last = prior[0]
 	}
+	e.Stream = stream
+	e.applyStreamState(last)
 	if e.Status == "ok" && (last.Status == "alert" || last.Status == "incomplete") {
 		e.Status = "recovered"
 	}
 	e.Changed = e.Status != "ok" && (e.Status != last.Status || !slices.Equal(e.Signals, last.Signals) || !slices.Equal(e.Missing, last.Missing))
+	// A read failure during a partial batch changes the recovery evidence
+	// required across restarts, even though both rounds are incomplete.
+	if stream != nil && stream.State == "unavailable" && last.Stream != nil && last.Stream.State != stream.State {
+		e.Changed = true
+	}
 	e.LastAlert = last.LastAlert
 	if m.cfg.ai {
 		e.AIStatus = "skipped"
@@ -171,7 +185,7 @@ func (m *monitor) evaluate(ctx context.Context, at time.Time, samples []sourceSa
 		e.NotifyStatus = "skipped"
 	}
 	active := e.Status == "alert" || e.Status == "incomplete"
-	cooled := e.LastAlert == nil || !at.Before(e.LastAlert.Add(m.cfg.cooldown))
+	cooled := e.hasGap() || e.LastAlert == nil || !at.Before(e.LastAlert.Add(m.cfg.cooldown))
 	if active {
 		e.OpenNotice = last.OpenNotice
 	}
@@ -187,7 +201,7 @@ func (m *monitor) evaluate(ctx context.Context, at time.Time, samples []sourceSa
 		if active && !cooled {
 			e.Pending = true
 		} else {
-			if e.Status == "alert" && m.cfg.ai {
+			if e.Status == "alert" && m.cfg.ai && !e.hasGap() {
 				m.rank(ctx, &e)
 			}
 			// A short recurrence suppressed by cooldown must not generate
@@ -219,6 +233,9 @@ func (e incident) message() string {
 	text := fmt.Sprintf("OpsAgent · %s · %s\n%s UTC", e.Service, label, e.At.UTC().Format("2006-01-02 15:04:05"))
 	if len(e.Signals) > 0 {
 		text += "\n" + strings.Join(e.Signals, "、")
+	}
+	if e.Stream != nil {
+		text += e.Stream.message()
 	}
 	if len(e.Missing) > 0 {
 		text += "\n待补数据 " + strings.Join(e.Missing, ", ")

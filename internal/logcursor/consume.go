@@ -36,14 +36,18 @@ func openRegular(path string, info os.FileInfo) (*os.File, os.FileInfo, error) {
 }
 
 func consume(ctx context.Context, opts Options, emit func(Batch) error) error {
-	dir, err := os.OpenFile(filepath.Dir(opts.Checkpoint), os.O_RDONLY|syscall.O_DIRECTORY, 0)
-	if err != nil {
-		return errCheckpoint
-	}
-	defer dir.Close()
-	// The checkpoint inode changes on rename. Lock its stable parent instead.
-	if syscall.Flock(int(dir.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
-		return errors.New("检查点目录已被占用或不支持文件锁")
+	var dir *os.File
+	if opts.Store == nil {
+		var err error
+		dir, err = os.OpenFile(filepath.Dir(opts.Checkpoint), os.O_RDONLY|syscall.O_DIRECTORY, 0)
+		if err != nil {
+			return errCheckpoint
+		}
+		defer dir.Close()
+		// The checkpoint inode changes on rename. Lock its stable parent instead.
+		if syscall.Flock(int(dir.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+			return errors.New("检查点目录已被占用或不支持文件锁")
+		}
 	}
 	path, err := filepath.Abs(opts.Path)
 	if err != nil {

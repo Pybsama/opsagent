@@ -83,6 +83,12 @@ details[open] .toggle::after { transform: rotate(225deg); margin-bottom: -1px; }
 #empty { text-align: center; padding-block: 60px; background: var(--panel); }
 #error, .missing { margin-bottom: 16px; background: #332a21; color: var(--amber); }
 
+#stream:not(:empty) { margin-bottom: 20px; }
+.stream .line { flex-wrap: wrap; }
+.stream h2, .stream h3 { font-size: 18px; margin: 0; }
+.stream dd { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 12px; }
+.stream dd small { font-weight: 400; }
+
 #trend {
   padding: 16px 18px;
   margin-bottom: 20px;
