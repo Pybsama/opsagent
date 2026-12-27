@@ -51,6 +51,16 @@ func TestTailCatchUpRounds(t *testing.T) {
 					if b.Start != offset || b.End != end || b.More == partial || b.Partial != partial || (b.Result == nil) != partial {
 						t.Fatalf("unexpected batch at %d: %+v", offset, b)
 					}
+					want := "catching_up"
+					if partial {
+						want = "partial"
+					} else if i+1 == limit {
+						want = "batch_limit"
+					}
+					if b.Reader.Batch != i+1 || b.Reader.MaxBatches != limit || b.Reader.State != want ||
+						b.Reader.BacklogBytes != int64(2*limit*len(catchupRow)+10)-end {
+						t.Fatalf("unexpected round progress: %+v", b.Reader)
+					}
 					offset = end
 				}
 				if err := dec.Decode(new(tailReport)); err != io.EOF {

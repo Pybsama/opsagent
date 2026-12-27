@@ -1,6 +1,7 @@
 """Linux-only, bounded synthetic write load for independent OpsAgent readers."""
 import argparse
 from contextlib import ExitStack
+from datetime import datetime, timedelta
 import json
 import os
 from pathlib import Path
@@ -48,6 +49,45 @@ def validate(batch, previous, written, budget):
     return rows
 
 
+def validate_reader(batch, written, budget, limit):
+    """Check the new reader against this workload's complete, fixed-width lines."""
+    reader = batch.get("reader")
+    require(isinstance(reader, dict), "missing reader metrics")
+    snapshot = reader["snapshot_bytes"]
+    backlog = reader["backlog_bytes"]
+    require(batch["end_offset"] <= snapshot <= written * WIDTH and snapshot % WIDTH == 0
+            and backlog == snapshot - batch["end_offset"]
+            and batch["more"] == (snapshot - batch["start_offset"] > budget)
+            and batch["more"] == (backlog > 0), "inconsistent snapshot backlog")
+    index = reader["batch"]
+    require(reader["max_batches"] == limit and 1 <= index <= limit, "invalid round position")
+    state = "caught_up"
+    if batch["more"]:
+        state = "batch_limit" if index == limit else "catching_up"
+    require(reader["state"] == state, "invalid catch-up state")
+    allowed = ("resumed",) if batch["start_offset"] else ("new", "resumed")
+    require(reader["checkpoint_state"] in allowed, "unexpected checkpoint state")
+
+    # Go emits RFC3339Nano. Truncate to milliseconds before parsing on Python 3.10.
+    stamp = reader["observed_at"]
+    require(stamp.endswith("Z"), "expected UTC observation time")
+    whole, _, fraction = stamp[:-1].partition(".")
+    observed = datetime.strptime(whole, "%Y-%m-%dT%H:%M:%S")
+    observed += timedelta(milliseconds=int((fraction + "000")[:3]))
+    # Every test event uses the same timestamp. Check the arithmetic only:
+    # the age of a fixture is not a measurement of live ingestion latency.
+    lag, status = None, "empty"
+    if batch["result"] is not None:
+        age = observed - datetime(2026, 1, 8, 1, 31)
+        if age < timedelta(0):
+            status = "future_timestamp"
+        else:
+            lag, status = age // timedelta(milliseconds=1), "ok"
+    require(reader["lag_status"] == status and reader["lag_ms"] == reader["oldest_lag_ms"] == lag,
+            "inconsistent event age")
+    return backlog
+
+
 def sample(pid):
     proc = Path("/proc") / str(pid)
     stat = (proc / "stat").read_text().rsplit(")", 1)[1].split()
@@ -83,6 +123,7 @@ class Reader:
         stack.callback(close_reader, self.proc)
         selector.register(self.proc.stdout, selectors.EVENT_READ, self)
         self.rows = self.peak_lag = self.sum_lag = 0
+        self.peak_backlog = None  # The pinned baseline predates reader telemetry.
         self.polls = []
         self.complete = False
         self.caught = None
@@ -94,6 +135,9 @@ class Reader:
         batch = json.loads(line)
         before = self.rows
         self.rows = validate(batch, before, written, self.budget)
+        if self.variant == "current":
+            backlog = validate_reader(batch, written, self.budget, 8)
+            self.peak_backlog = max(self.peak_backlog or 0, backlog)
         if start is None:
             self.initial_cpu, _ = sample(self.proc.pid)
             return
@@ -110,11 +154,15 @@ class Reader:
         self.proc.send_signal(signal.SIGINT)
         require(self.proc.wait(timeout=5) == 0, "reader shutdown failed")
         restart = subprocess.check_output(self.cmd, env=ENV, timeout=10)
-        validate(json.loads(restart), written, written, self.budget)
+        empty = json.loads(restart)
+        validate(empty, written, written, self.budget)
+        if self.variant == "current":
+            validate_reader(empty, written, self.budget, 1)
         self.complete = True
 
     def summary(self, start, stop):
         return dict(variant=self.variant, max_bytes=self.budget, matched=self.rows,
+                    peak_backlog_bytes=self.peak_backlog,
                     mean_pending=round(self.sum_lag / (SECONDS * HZ), 2),
                     total_cpu_s=round(self.cpu - self.initial_cpu, 3),
                     pending_at_stop=self.pending, peak_pending=self.peak_lag,

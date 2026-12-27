@@ -44,7 +44,7 @@ Alternatively, [download v0.5.0](https://github.com/sky-bai/opsagent/releases/ta
 
 [Choose DeepSeek, OpenAI or Ollama Cloud for alert ranking and inspect usage](docs/monitor-ai.md#english). Model calls are disabled by default. Run the optional example scripts from a source checkout.
 
-[Read a CRI export or resume a local log after restart](examples/cri#english). The checkpoint reader runs on Linux and macOS without cluster access.
+[Read a CRI export or resume a local log after restart](examples/cri#english). The checkpoint reader runs on Linux and macOS without cluster access. Build `tail` from source to see remaining bytes, catch-up status and matched event ages in each batch.
 
 **Business outcomes.** [Replay business failures under HTTP 200](examples/outcomes#english) · [Review CPU time, peak RSS and elapsed time](docs/resources.md). The native archives include the outcome fixtures. The measurement scripts require a source checkout.
 

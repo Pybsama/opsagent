@@ -17,12 +17,16 @@ type Options struct {
 }
 
 // Batch covers [Start, End) in the current file. Data may be empty.
+// SnapshotBytes is the size observed on the opened file before this read.
+// HasCheckpoint reports whether a prior checkpoint was loaded, even at zero.
 // More means bytes remain past the budget. Partial means the observed EOF
 // ended in an unfinished line. Neither advances End past a complete line.
 // Gap is "rotated" or "truncated" when restarting at zero may have lost data.
 type Batch struct {
 	Data          []byte
 	Start, End    int64
+	SnapshotBytes int64
+	HasCheckpoint bool
 	More, Partial bool
 	Gap           string
 }

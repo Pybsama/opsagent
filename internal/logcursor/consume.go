@@ -106,7 +106,7 @@ func matches(f *os.File, c checkpoint) bool {
 func readBatch(f *os.File, info os.FileInfo, prev checkpoint, binding [32]byte, limit int) (Batch, checkpoint, error) {
 	stat := info.Sys().(*syscall.Stat_t)
 	next := checkpoint{Version: 1, Source: binding, Device: uint64(stat.Dev), Inode: uint64(stat.Ino)}
-	var batch Batch
+	batch := Batch{SnapshotBytes: info.Size(), HasCheckpoint: prev.Version != 0}
 	var prefix []byte
 	switch {
 	case prev.Version == 0:
@@ -126,7 +126,7 @@ func readBatch(f *os.File, info os.FileInfo, prev checkpoint, binding [32]byte, 
 		}
 	}
 
-	remaining := info.Size() - batch.Start
+	remaining := batch.SnapshotBytes - batch.Start
 	buf := make([]byte, min(remaining, int64(limit)))
 	if _, err := f.ReadAt(buf, batch.Start); err != nil {
 		return Batch{}, checkpoint{}, errChanged

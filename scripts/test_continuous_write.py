@@ -1,7 +1,7 @@
 import json
 import unittest
 
-from continuous_write import record, validate, WIDTH
+from continuous_write import record, validate, validate_reader, WIDTH
 
 
 class ContinuousWriteTest(unittest.TestCase):
@@ -33,3 +33,31 @@ class ContinuousWriteTest(unittest.TestCase):
         self.assertEqual(validate(empty, 101, 101, 2*WIDTH), 101)
         with self.assertRaises(RuntimeError):
             validate(batch, 101, 101, 2*WIDTH)
+
+    def test_reader_snapshot(self):
+        # The writer advanced by a row between the read snapshot and the report.
+        reader = dict(snapshot_bytes=3*WIDTH, backlog_bytes=WIDTH, batch=1, max_batches=8,
+                      state="catching_up", checkpoint_state="resumed", lag_status="ok",
+                      observed_at="2026-01-08T01:31:01.234567891Z", lag_ms=1234, oldest_lag_ms=1234)
+        batch = dict(reader=reader, start_offset=WIDTH, end_offset=2*WIDTH,
+                     more=True, result=dict(matched=1))
+        self.assertEqual(validate_reader(batch, 4, WIDTH, 8), WIDTH)
+        for change in [dict(snapshot_bytes=5*WIDTH), dict(backlog_bytes=0), dict(batch=0),
+                       dict(state="batch_limit"), dict(checkpoint_state="new"),
+                       dict(lag_ms=1235), dict(oldest_lag_ms=0), dict(lag_status="empty")]:
+            with self.subTest(change=change), self.assertRaises(RuntimeError):
+                validate_reader(dict(batch, reader=dict(reader, **change)), 4, WIDTH, 8)
+        reader.update(batch=8, state="batch_limit")
+        self.assertEqual(validate_reader(batch, 4, WIDTH, 8), WIDTH)
+
+    def test_reader_empty_restart(self):
+        reader = dict(snapshot_bytes=WIDTH, backlog_bytes=0, batch=1, max_batches=1,
+                      state="caught_up", checkpoint_state="resumed", lag_status="empty",
+                      observed_at="2026-01-08T01:31:02Z", lag_ms=None, oldest_lag_ms=None)
+        batch = dict(reader=reader, start_offset=WIDTH, end_offset=WIDTH, more=False, result=None)
+        self.assertEqual(validate_reader(batch, 1, WIDTH, 1), 0)
+        with self.assertRaises(RuntimeError):
+            validate_reader(batch, 1, WIDTH, 8)
+        reader.update(lag_ms=0)
+        with self.assertRaises(RuntimeError):
+            validate_reader(batch, 1, WIDTH, 1)
