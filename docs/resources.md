@@ -2,6 +2,19 @@
 
 [复现脚本](../scripts/measure-resources.py) · [Linux 测量工作流](../.github/workflows/resources.yml) · [业务结果演练](../examples/outcomes)
 
+## Linux 持续写入与轮转 · Sustained writes and rotation
+
+两个独立的 GitHub Actions 任务分别以约每秒 2,000 条的速度写入 160 字节合成记录。按文件代次与批次序号核对，均未发现漏读、重复或重启后重读。结果仅覆盖带采样探针的 `tail`。下表的事件年龄按每个非空批次中最新的一条计算。
+
+| 时长 | 读取条数 | 重命名轮转 | 单核 CPU | RSS 中位 MiB | RSS 高水位 MiB | 最新事件年龄 P95 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| [1 小时报告](resources/tail-soak-hour.md) · [原始数据](resources/tail-soak-hour.json) | 7,200,000 | 60 | 0.48% | 14.75 | 16.17 | 1,771 |
+| [2 小时报告](resources/tail-soak.md) · [原始数据](resources/tail-soak.json) | 14,400,000 | 120 | 0.53% | 15.03 | 16.92 | 1,772 |
+
+[Linux tail soak](../.github/workflows/tail-soak.yml) 默认持续写入一小时。手动运行可选两小时。两个任务使用不同提交和运行器，不能直接用差值衡量性能变化。
+
+Each run verified contiguous batches and a clean checkpoint restart with retained archives. These independent runs measure the instrumented reader only. They do not measure multi-route monitoring or imply a guarantee for production workloads.
+
 ## 轮转续读同机对照 · Paired rotation recovery
 
 [七组结果与复现步骤](resources/rotation-recovery.md) · [逐批 JSON](resources/rotation-recovery.json) · [GitHub Actions](https://github.com/sky-bai/opsagent/actions/runs/52114645683)
