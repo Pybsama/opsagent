@@ -68,7 +68,7 @@ if [[ -f examples/incident/app.jsonl ]]; then
   fixtures=examples
 fi
 tmp=$(mktemp -d)
-trap 'rm -f "$tmp/app.jsonl" "$tmp/access.jsonl" "$tmp/demo.db" "$tmp/requests.cursor"; rmdir "$tmp"' EXIT
+trap 'rm -f "$tmp/app.jsonl" "$tmp/access.jsonl" "$tmp/demo.db" "$tmp/requests.cursor" "$tmp/follow.db" "$tmp/active.log"; rmdir "$tmp"' EXIT
 "$cli" redact --source app --file "$fixtures/incident/app.jsonl" --service orders-api >"$tmp/app.jsonl"
 "$cli" redact --source nginx --file "$fixtures/nginx/timed.txt" --route '/orders/:id' >"$tmp/access.jsonl"
 jq -se 'length == 5 and all(.[]; keys == ["event","service","time"])' "$tmp/app.jsonl"
@@ -124,6 +124,24 @@ cri=(--file "$fixtures/cri/requests.cri" --source cri --service orders-api
 
 echo "Checking mixed CRI application requests"
 "$cli" diagnose --source cri --service orders-api --file "$fixtures/cri/mixed.cri" \
-  --cri-request-message request.done --method POST --route /checkout --api-p95-ms 2000 --json |
+  --cri-request-message request.done --method POST --route /checkout --api-p95-ms 2100 --json |
   jq -e '.matched == 2 and .filtered == 4 and .p95_ms == 2100 and .unknown == 2 and
+    .latency_limit == {threshold_ms:2100,at_or_above:1,rate:0.5} and
     .failure_rate == null and .errors_5xx == 0 and (.signals | length) == 1'
+
+echo "Checking the incremental CRI monitor and clean restart"
+# Supply adjacent minutes so that crossing a minute boundary cannot
+# invalidate this short check. Only the latest closed minute is counted.
+jq -nr '((now / 60 | floor) * 60) as $boundary |
+  ($boundary - 60, $boundary) as $at | (120, 2100) as $ms |
+  ($at | todateiso8601) + " stdout F " +
+  ({message:"request.done",method:"POST",path:"/checkout",duration:$ms,status:200} | tojson)' >"$tmp/active.log"
+follow=(monitor --live --once --cri-file "$tmp/active.log" --cri-follow --archive-prefix archive-
+  --service orders-api --history "$tmp/follow.db" --cri-request-message request.done
+  --window 1m --method POST --route /checkout --api-p95-ms 2100)
+for changed in true false; do
+  "$cli" "${follow[@]}" |
+    jq -e --argjson changed "$changed" '.changed == $changed and .status == "alert" and
+      .stream.state == "ready" and .stream.matched == 2 and .stream.p95_ms == 2100 and
+      .stream.slow_requests == 1 and .stream.slow_rate == 0.5 and .stream.error_5xx_rate == 0'
+done

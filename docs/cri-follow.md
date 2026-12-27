@@ -2,15 +2,19 @@
 
 [English](#english) · [固定导出与纯增量读取](../examples/cri) · [监控与通知](monitor.md) · [完整性检测的边界](resources/rotation-recovery.md)
 
-`monitor --live --cri-follow` 把增量读取、滚动时间窗和事件历史接在一起。适用于一个服务的一条路由，支持标准 CRI 和混合应用日志。该功能已在源码中提供，v0.5.0 的下载包不包含它。
+`monitor --live --cri-follow` 把增量读取、滚动时间窗和事件历史接在一起。适用于一个服务的一条路由，支持标准 CRI 和混合应用日志。从 v0.6.0 起，Linux 和 macOS 原生包均可使用。
 
 ## 在本机复现
 
-下面的 Bash 示例从仓库根目录运行，只创建虚构日志和专用历史库。无需容器、外部通知或模型。它使用上一个完整 UTC 分钟，生成 18 条 120 ms 请求和 2 条 2,100 ms 请求，其中一条返回 503。
+下面的 Bash 示例在仓库根目录或解压后的原生包目录运行，只创建虚构日志和专用历史库。无需容器、外部通知或模型。它使用上一个完整 UTC 分钟，生成 18 条 120 ms 请求和 2 条 2,100 ms 请求，其中一条返回 503。
 
 ```bash
 work=$(mktemp -d)
-go build -o "$work/opsagent" ./cmd/opsagent
+if [ -x ./opsagent ] && [ ! -f go.mod ]; then
+  cp ./opsagent "$work/opsagent"
+else
+  go build -o "$work/opsagent" ./cmd/opsagent
+fi
 
 python3 - "$work/requests.log" <<'PY'
 from datetime import datetime, timedelta, timezone
@@ -84,7 +88,7 @@ watch_orders --once
 
 ## English
 
-Build from source and run the Bash example above on Linux or macOS. This opt-in mode follows one CRI method and route with a private history database and numbered archives. It does not require an external model or notifier. Existing `tail` and fixed-export monitors keep their previous behavior.
+Unpack a v0.6.0 native archive or build from source, then run the Bash example above on Linux or macOS. This opt-in mode follows one CRI method and route with a private history database and numbered archives. It does not require an external model or notifier. Existing `tail` and fixed-export monitors keep their previous behavior.
 
 The five-minute default window ends at the last UTC minute boundary. P95 uses an exact histogram across batches. Both the slow count (duration at least the configured threshold) and HTTP 5xx count use all matched requests as the denominator. The example yields 20 requests, P95 of 2,100 ms, two slow requests and one HTTP 503. Run it before the next minute boundary. Older samples alone cannot establish recovery.
 
