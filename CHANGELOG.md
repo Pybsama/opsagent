@@ -2,12 +2,33 @@
 
 ## Unreleased
 
-- [CRI 分钟趋势](docs/cri-follow.md#看最近-60-分钟的接口趋势)独立保存最近一小时的采样。`--cri-min-requests` 可为 P95 告警和恢复设置最低请求量。The dashboard retains minute-level route trends across restarts. An optional minimum sample count guards latency decisions without muting HTTP 5xx alerts.
+## v0.7.0
 
-- [多接口监控](docs/cri-follow.md#同一份日志监控多个接口)用 `--cri-routes` 一次读取同一服务的日志，分别统计和告警。Monitor 2–8 CRI routes in one pass, with independent alerts and a shared checkpoint.
+**一份日志，分别监控多个接口 · One CRI stream, independent route alerts**
 
-- [CRI 增量监控](docs/cri-follow.md)区分目标接口空闲和缺少日志证据，告警附带本地只读核查建议。`explain-trace` 可从脱敏调用记录中找出最长的未覆盖时段。
-- CRI monitoring now reports other-route activity separately and offers read-only triage guidance. Use `explain-trace` to inspect uncovered time in a sanitized request timeline.
+### 从一个接口扩展到八个
+
+- 用 `monitor --live --cri-follow --cri-routes` 在同一服务中选择 2 至 8 个接口。一个读取位置，按接口统计 P95、慢请求占比和 HTTP 5xx，分别告警和恢复。原单接口命令保持可用。
+- 看板保留最近 60 分钟的接口趋势。`--cri-min-requests` 默认 1，可提高延迟告警和恢复所需的样本数。达到 5xx 阈值仍会告警。`idle` 区分目标接口空闲与整个日志流缺少证据，`stream.triage` 给出只读核查建议。
+- `explain-trace` 分析单次请求中子调用未覆盖的时间。空白可能来自等待、计算或缺少埋点，不能直接认定根因。
+
+### Try the native archive · 解压后离线验证
+
+```sh
+./opsagent explain-trace \
+  --file examples/incidents/device-command-polling/spans.jsonl \
+  --trace aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --service orders --json
+```
+
+The synthetic request takes 1,640 ms. Overlapping direct children cover 30 ms in total, leaving 1,610 ms to investigate. No account or model is required.
+
+Follow [the multi-route walkthrough](https://github.com/sky-bai/opsagent/blob/v0.7.0/docs/cri-follow.md#multi-route-monitoring) to monitor 2–8 routes with one reader, independent alerts, low-volume safeguards and an hour of persisted minute trends. See [the eight-route Linux test](https://github.com/sky-bai/opsagent/blob/v0.7.0/docs/resources/monitor-acceptance.md) for the workload, checks and resource measurements.
+
+### Upgrade · 升级
+
+保留原程序和历史库的配套备份。切换单接口和多接口、修改接口集合或别名、调整最低请求数时请使用新历史库。仅调整顺序无需换库。
+
+Back up the binary and history together before upgrading. Keep the original history for rollback. Use a fresh database when switching modes, changing the monitored routes or labels, or changing the minimum request count. [Upgrade guide](https://github.com/sky-bai/opsagent/blob/v0.7.0/RELEASING.md) · [All changes](https://github.com/sky-bai/opsagent/compare/v0.6.0...v0.7.0)
 
 ## v0.6.0
 

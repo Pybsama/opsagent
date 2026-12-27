@@ -120,7 +120,7 @@ read_orders
 
 ### 轮转后续读与历史缺口
 
-源码版支持显式开启多文件续读，适用于 `tail --source cri` 和 `tail --source outcomes`。先确认目录内只有同一服务使用约定的归档前缀。只选择一种编号约定。
+支持显式开启多文件续读，适用于 `tail --source cri` 和 `tail --source outcomes`。先确认目录内只有同一服务使用约定的归档前缀。只选择一种编号约定。
 
 | 实际换代顺序 | 参数 |
 | --- | --- |
@@ -180,7 +180,7 @@ read_orders
 
 ## English
 
-Build with `go build -o opsagent ./cmd/opsagent` at the repository root. Run the first command above for a fixed window. Three POSTs match, two on stdout and one on stderr. P95 is 2200 ms. One HTTP 200 hides a business failure. The cancellation is excluded, so one of two decidable requests failed.
+Build with `go build -o opsagent ./cmd/opsagent` at the repository root or use the unpacked native archive. Run the first command above for a fixed window. Three POSTs match, two on stdout and one on stderr. P95 is 2200 ms. One HTTP 200 hides a business failure. The cancellation is excluded, so one of two decidable requests failed.
 
 Only single-service local CRI exports are supported. In the default mode each line needs an outer RFC3339 timestamp with zone, `stdout` or `stderr`, the complete tag `F` and a JSON object separated by spaces. Use `service`, uppercase `method`, route template `route`, integer `duration_ms` (0 to 86400000), integer `status` and optionally `outcome` or `result_code`. See [business outcomes](../outcomes#english). Filters match exact templates and methods before the UTC half-open window is applied. Validate every line, even outside the window. A partial CRI tag `P`, invalid JSON, duplicate keys or mixed services fail the entire input. Reassemble fragments upstream. Fixed exports must be at most 8 MiB and lines under 16 KiB. Only an explicit absolute P95 threshold triggers a CRI latency signal.
 
@@ -204,6 +204,6 @@ See the [Linux rotation tests](../../docs/resources/log-rotation.md#english-summ
 
 ### Numbered archive recovery
 
-Build from source. Opt into multi-file mode using a new checkpoint and `--archive-prefix archive-` for ascending numbers in the active file’s directory. For conventional `app.log.1` (newest) and `app.log.2` (older) use `--archive-prefix app.log. --archive-order desc`. Keep uncompressed numbered files in a trusted directory and stop writing to them after rotation. The reader starts at the active path on first use. The two checkpoint formats are deliberately separate. A fresh checkpoint can replay the active file.
+Opt into multi-file mode using a new checkpoint and `--archive-prefix archive-` for ascending numbers in the active file’s directory. For conventional `app.log.1` (newest) and `app.log.2` (older) use `--archive-prefix app.log. --archive-order desc`. Keep uncompressed numbered files in a trusted directory and stop writing to them after rotation. The reader starts at the active path on first use. The two checkpoint formats are deliberately separate. A fresh checkpoint can replay the active file.
 
 The reader tracks up to 64 pending files including the active one and scans at most 4,096 directory entries. `reader.file_role` is `archive` or `active`. `pending_files` counts known subsequent files and is omitted at zero. A switch can set `gap=rotated` even after full recovery. `reader.history_gap` and the first `gap_reason` persist across successful commits and restarts. A false value cannot rule out unseen generations. If history is incomplete, preserve the files and reconcile with an independent record source. After unlink, recovery depends on a surviving descriptor or a retained archive. Truncated bytes cannot be recovered from the same file. See the [paired Linux measurements](../../docs/resources/rotation-recovery.md#english-summary).

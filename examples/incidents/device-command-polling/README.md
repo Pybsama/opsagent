@@ -18,6 +18,14 @@ go test -count=1 -v ./examples/incidents/device-command-polling
 
 只想查一条请求的耗时，可以用 [`explain-trace`](../../../docs/cri-follow.md#从告警追到一条请求) 读取本目录的 `spans.jsonl`。先找出未覆盖的 800 ms 和 795 ms，再结合下文的应用记录验证这两段时间发生了什么。
 
+v0.7.0 原生包附带这份链路样例。在解压目录执行以下命令即可查看时间分布。其余 SDK 测试和完整案例仍在源码仓库运行。
+
+```sh
+./opsagent explain-trace \
+  --file examples/incidents/device-command-polling/spans.jsonl \
+  --trace aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --service orders --json
+```
+
 ## 1. 为什么没有告警？
 
 ```sh

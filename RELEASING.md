@@ -7,7 +7,7 @@ Choose a [release](https://github.com/sky-bai/opsagent/releases) and an empty di
 以下示例在 Linux x86-64 上运行。Apple 芯片的 Mac 将 `linux_amd64` 换成 `darwin_arm64`。务必逐步确认命令成功。校验值可以发现文件损坏。独立验证发布者身份还需要可信的外部凭据。
 
 ```sh
-version=v0.6.0
+version=v0.7.0
 base="https://github.com/sky-bai/opsagent/releases/download/$version"
 file="opsagent_$version"_linux_amd64.tar.gz
 curl -fLO "$base/SHA256SUMS" && curl -fLO "$base/$file" &&
@@ -15,7 +15,7 @@ curl -fLO "$base/SHA256SUMS" && curl -fLO "$base/$file" &&
   tar -xzf "$file" && ./opsagent -case slow
 ```
 
-Expect `orders-api`, a P95 increase from 120 to 3,200 ms and a database lead to investigate. Samples are synthetic. The program works without a model key. The SDK can be pinned in an external Go module with `go get github.com/sky-bai/opsagent/pkg/sdk@v0.6.0`.
+Expect `orders-api`, a P95 increase from 120 to 3,200 ms and a database lead to investigate. Samples are synthetic. The program works without a model key. The SDK can be pinned in an external Go module with `go get github.com/sky-bai/opsagent/pkg/sdk@v0.7.0`.
 
 The native archives include [mixed CRI logs](examples/cri#english), [business outcomes](examples/outcomes#english) and the [offline incident walkthrough](examples/incident) and its fictional files. From the unpacked directory, try `./opsagent diagnose --file examples/nginx/timed.jsonl --service orders-api --route /orders/:id --app-log examples/incident/app.jsonl --host-file examples/incident/host.json --db-snapshot examples/incident/db.json`. Linux live CPU and memory sampling requires procfs. Offline replay works on macOS too.
 
@@ -30,14 +30,18 @@ curl -fLO "$base/$image_file" &&
 ```
 
 ```sh
-docker load -i opsagent_v0.6.0_docker_linux_amd64.tar.gz
+docker load -i opsagent_v0.7.0_docker_linux_amd64.tar.gz
 docker run --rm --pull=never --network=none --read-only --cap-drop=ALL \
-  --security-opt=no-new-privileges=true ghcr.io/sky-bai/opsagent:v0.6.0 -case slow
+  --security-opt=no-new-privileges=true ghcr.io/sky-bai/opsagent:v0.7.0 -case slow
 ```
 
 镜像仅用于离线回放，无 Shell、系统 CA 证书包和默认可写数据目录。外部配置需单独只读挂载。`-serve` 仅监听容器内的回环地址，端口映射无法把它变成外部服务。镜像不包含模型或真实监控数据。Apple 芯片的 Mac 优先选原生程序包。
 
 ## Upgrade · 升级与回退
+
+**v0.7.0 · 多接口与趋势** 停止监控后，备份原程序和历史库。单接口沿用原配置时可继续读取旧库。趋势只可利用仍保留的分钟统计，过去未记录的其他接口请求无法补算。改用多接口、更换别名或方法路径、调整 `--cri-min-requests` 时另建历史库。仅调整接口顺序可沿用原库。原有服务、日志路径、窗口、延迟阈值、归档规则、消息模式和映射内容仍须与历史库匹配。旧程序可能无法读取新版写入的计数，回退时应同时恢复备份，并核对备份以后可能重复读取的范围。
+
+Stop the monitor and back up both the executable and its history before upgrading. An unchanged single-route setup can reuse its database. Use a fresh history when switching modes, changing route identity or changing the sample minimum. Reordering routes is safe. Restore the matching backup on rollback and reconcile any replayed records. [Examples · 演练](docs/cri-follow.md)
 
 **v0.6.0 · CRI** [增量窗口监控](docs/cri-follow.md)将读取位置与分钟统计一并保存在独立的 `--history` 文件中。固定文件监控和不带归档的 `tail` 仍支持原用法。开启 `--archive-prefix` 时，请给 `tail` 指定新的 `--checkpoint`，保留旧文件以便回退。Go 客户端请使用具名字段初始化 `CRIOptions` 和 `CRIResult`。
 
