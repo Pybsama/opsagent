@@ -4,6 +4,9 @@ This is a development preview. Plans describe intended work and may change with 
 
 ## Available now · 当前可用
 
+- [Rank slow Nginx routes and inspect latency trends](docs/monitor.md#接口耗时趋势). [Detect persistent latency](docs/guide.en.md#sustained-api-latency) and [separate HTTP status from business outcomes](examples/outcomes).
+- [Read single-service CRI logs and resume local batches](examples/cri). Cloud ranking is optional and has a [per-process request budget](docs/monitor-ai.md).
+
 - [Compare two Nginx windows](examples/nginx) using a finite local export of JSON Lines or combined with request timing.
 - [Investigate a slow API](examples/incident) by joining validated application events, a short Linux host sample and optional database evidence. Generate replayable log projections with `redact`.
 

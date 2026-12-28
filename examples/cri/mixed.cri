@@ -1,0 +1,6 @@
+2026-01-08T01:30:55Z stdout F [debug] registered POST /checkout
+2026-01-08T01:31:00Z stderr F {"message":"request.done","method":"POST","path":"/checkout","duration":160,"status":200}
+2026-01-08T01:31:04Z stdout F {"message":"job.done","duration":5000}
+2026-01-08T01:32:00Z stdout F {"message":"request.done","method":"GET","path":"/checkout","duration":6000,"status":200}
+2026-01-08T01:33:00Z stdout F {"message":"request.done","method":"POST","path":"/checkout/preview","duration":3000,"status":503}
+2026-01-08T01:34:00Z stderr F {"message":"request.done","method":"POST","path":"/checkout","duration":2100,"status":200}

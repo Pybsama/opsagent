@@ -11,10 +11,12 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sky-bai/opsagent/internal/logcursor"
 	"github.com/sky-bai/opsagent/pkg/notify"
 )
 
 type monitor struct {
+	session    logcursor.Session
 	cfg        monitorConfig
 	reg        *Registry
 	journal    *journal
@@ -25,6 +27,11 @@ type monitor struct {
 }
 
 type incident struct {
+	Discovery    *discoveryReport    `json:"discovery,omitempty"`
+	CRITailEvent string              `json:"cri_tail_event,omitempty"`
+	CRIRoutes    []incident          `json:"cri_routes,omitempty"`
+	RouteLabel   string              `json:"route_label,omitempty"`
+	Stream       *streamView         `json:"stream,omitempty"`
 	AIThinking   string              `json:"ai_thinking,omitempty"`
 	ID           string              `json:"id"`
 	Service      string              `json:"service"`
@@ -42,6 +49,7 @@ type incident struct {
 	AIProvider   string              `json:"ai_provider,omitempty"`
 	AIModel      string              `json:"ai_model,omitempty"`
 	AIReason     string              `json:"ai_reason,omitempty"`
+	AIValidation string              `json:"ai_validation,omitempty"`
 	AIBudget     *monitorBudgetStats `json:"ai_budget,omitempty"`
 	Usage        *cloudUsage         `json:"usage,omitempty"`
 	NotifyStatus string              `json:"notify_status"`
@@ -54,7 +62,11 @@ func (m *monitor) observations(samples []sourceSample) (History, error) {
 	h := History{}
 	for _, s := range samples {
 		if s.Source == "cri" {
-			h = append(h, Observation{Tool: "cri", Values: s.Metrics, Signals: criSignals(s.Metrics, m.cfg.apiP95MS)})
+			threshold := m.cfg.apiP95MS
+			if m.cfg.stream.follow && s.Metrics["matched"] < m.cfg.stream.minRequests {
+				threshold = 0
+			}
+			h = append(h, Observation{Tool: "cri", Values: s.Metrics, Signals: criSignals(s.Metrics, threshold)})
 			continue
 		}
 		if s.Source == "outcomes" {
@@ -92,7 +104,10 @@ func (m *monitor) summarize(at time.Time, samples []sourceSample, missing []stri
 	}
 	for _, o := range h {
 		e.Signals = append(e.Signals, o.Signals...)
-		if (o.Tool == "outcomes" || o.Tool == "cri") && o.Values["decidable"] == 0 {
+		// Request-only CRI monitors check HTTP status and latency. A valid
+		// sample has no business verdict by design. Read failures remain missing.
+		needsOutcome := o.Tool == "outcomes" || o.Tool == "cri" && m.cfg.criMessage == ""
+		if needsOutcome && o.Values["decidable"] == 0 && !slices.Contains(e.Missing, o.Tool) {
 			e.Missing = append(e.Missing, o.Tool)
 		}
 	}
@@ -110,7 +125,11 @@ func (m *monitor) summarize(at time.Time, samples []sourceSample, missing []stri
 		e.Findings = append(e.Findings, Finding{Hypothesis: lead, Verify: check, Sources: []string{source}})
 	}
 	if o := h.get("cri"); len(o.Signals) > 0 {
-		add("cri", strings.Join(o.Signals, "、"), "按请求方法与路由模板核对慢请求、HTTP 状态和业务结果，检查结果码映射。")
+		check := "按请求方法与路由模板核对慢请求、HTTP 状态和业务结果，检查结果码映射。"
+		if m.cfg.criMessage != "" {
+			check = "按请求方法与路径核对耗时和 HTTP 状态。业务结果未知，需另行核实。"
+		}
+		add("cri", strings.Join(o.Signals, "、"), check)
 	}
 	if len(h.get("aliyun").Signals) > 0 {
 		add("aliyun", "ECS 实例 CPU 使用率高", "核对同一实例的进程占用和请求峰值，确认是否与受影响请求重合。")
@@ -133,10 +152,33 @@ func (m *monitor) summarize(at time.Time, samples []sourceSample, missing []stri
 // Only transitions enter the journal. An unavailable source can never clear
 // an alert. Persist cooldown state across restarts when a history file is used.
 func (m *monitor) evaluate(ctx context.Context, at time.Time, samples []sourceSample, missing []string) (incident, error) {
+	return m.evaluateRound(ctx, at, samples, missing, nil)
+}
+
+func (m *monitor) evaluateRound(ctx context.Context, at time.Time, samples []sourceSample, missing []string, stream *streamView) (incident, error) {
 	// Serialize transition detection through persistence, including concurrent
 	// submissions of the same signal before the first response is available.
 	m.evaluateMu.Lock()
 	defer m.evaluateMu.Unlock()
+	prior := m.journal.snapshot().Incidents
+	var last incident
+	if len(prior) > 0 {
+		last = prior[0]
+	}
+	e, err := m.transition(ctx, at, samples, missing, stream, last, "", false)
+	if err != nil {
+		return e, err
+	}
+	if stream != nil {
+		points := stream.minutes
+		stream.minutes = nil
+		points = finalizeTrend(points, []*streamView{stream})
+		return e, m.journal.recordWithTrend(e, points)
+	}
+	return e, m.journal.record(e)
+}
+
+func (m *monitor) transition(ctx context.Context, at time.Time, samples []sourceSample, missing []string, stream *streamView, last incident, label string, sharedWait bool) (incident, error) {
 	if err := ctx.Err(); err != nil {
 		return incident{}, err
 	}
@@ -144,15 +186,26 @@ func (m *monitor) evaluate(ctx context.Context, at time.Time, samples []sourceSa
 	if err != nil {
 		return e, err
 	}
-	prior := m.journal.snapshot().Incidents
-	var last incident
-	if len(prior) > 0 {
-		last = prior[0]
-	}
+	e.RouteLabel = label
+	e.Stream = stream
+	e.applyStreamState(last)
 	if e.Status == "ok" && (last.Status == "alert" || last.Status == "incomplete") {
 		e.Status = "recovered"
 	}
+	if stream != nil {
+		stream.Triage = e.streamAdvice()
+	}
 	e.Changed = e.Status != "ok" && (e.Status != last.Status || !slices.Equal(e.Signals, last.Signals) || !slices.Equal(e.Missing, last.Missing))
+	// A read failure during a partial batch changes the recovery evidence
+	// required across restarts, even though both rounds are incomplete.
+	if stream != nil && last.Stream != nil {
+		stateChange := last.Stream.State != stream.State && (stream.State == "unavailable" || stream.State == "idle" || last.Stream.State == "idle")
+		// Unknown business outcomes may still be incomplete after reaching
+		// the latency minimum. Do not silently suppress that separate warning.
+		if stateChange || e.Status == "incomplete" && stream.smallSample() != last.Stream.smallSample() {
+			e.Changed = true
+		}
+	}
 	e.LastAlert = last.LastAlert
 	if m.cfg.ai {
 		e.AIStatus = "skipped"
@@ -163,24 +216,36 @@ func (m *monitor) evaluate(ctx context.Context, at time.Time, samples []sourceSa
 	if m.cfg.notify.Channel != "" {
 		e.NotifyStatus = "skipped"
 	}
+	// The shared reader, not any individual route, owns an unfinished
+	// record. Keep the evidence visible without spending per-route cooldown.
+	if sharedWait && !e.hasGap() {
+		e.Changed = false
+		return e, nil
+	}
 	active := e.Status == "alert" || e.Status == "incomplete"
-	cooled := e.LastAlert == nil || !at.Before(e.LastAlert.Add(m.cfg.cooldown))
+	cooled := e.hasGap() || e.LastAlert == nil || !at.Before(e.LastAlert.Add(m.cfg.cooldown))
 	if active {
 		e.OpenNotice = last.OpenNotice
 	}
-	if active && last.Pending && cooled {
-		e.Changed = true
+	// Idle or insufficient traffic cannot close an incident. Save it
+	// locally without consuming cooldown, budget or a webhook.
+	quiet := stream != nil && (stream.State == "idle" || stream.smallSample() && e.Status == "incomplete")
+	if active && last.Pending && !quiet {
+		if cooled {
+			e.Changed = true
+		} else {
+			// Another route can cause this unchanged child to be persisted.
+			e.Pending = true
+		}
 	}
 	if e.Changed {
-		var id [12]byte
-		if _, err := rand.Read(id[:]); err != nil {
+		if err := e.markChanged(); err != nil {
 			return e, err
 		}
-		e.ID = hex.EncodeToString(id[:])
-		if active && !cooled {
-			e.Pending = true
-		} else {
-			if e.Status == "alert" && m.cfg.ai {
+		if quiet || active && !cooled {
+			e.Pending = !quiet
+		} else if label == "" || !e.hasGap() {
+			if e.Status == "alert" && m.cfg.ai && !e.hasGap() {
 				m.rank(ctx, &e)
 			}
 			// A short recurrence suppressed by cooldown must not generate
@@ -204,17 +269,42 @@ func (m *monitor) evaluate(ctx context.Context, at time.Time, samples []sourceSa
 	if ctx.Err() != nil {
 		return e, ctx.Err()
 	}
-	return e, m.journal.record(e)
+	return e, nil
+}
+
+func (e *incident) markChanged() error {
+	if e.ID == "" {
+		var id [12]byte
+		if _, err := rand.Read(id[:]); err != nil {
+			return err
+		}
+		e.ID = hex.EncodeToString(id[:])
+	}
+	e.Changed = true
+	return nil
 }
 
 func (e incident) message() string {
 	label := map[string]string{"alert": "异常", "incomplete": "采集不完整", "recovered": "采集完整，当前指标已恢复"}[e.Status]
-	text := fmt.Sprintf("OpsAgent · %s · %s\n%s UTC", e.Service, label, e.At.UTC().Format("2006-01-02 15:04:05"))
+	name := e.Service
+	if e.RouteLabel != "" {
+		name += " · " + e.RouteLabel
+	}
+	text := fmt.Sprintf("OpsAgent · %s · %s\n%s UTC", name, label, e.At.UTC().Format("2006-01-02 15:04:05"))
 	if len(e.Signals) > 0 {
 		text += "\n" + strings.Join(e.Signals, "、")
 	}
+	if e.Stream != nil {
+		text += e.Stream.message()
+	}
 	if len(e.Missing) > 0 {
 		text += "\n待补数据 " + strings.Join(e.Missing, ", ")
+	}
+	if e.Stream != nil && e.Stream.Triage != nil {
+		text += "\n待确认 " + e.Stream.Triage.Unknown + "\n下一步 " + e.Stream.Triage.NextCheck
+		if e.AI == nil {
+			return text
+		}
 	}
 	if len(e.Findings) > 0 {
 		lead := e.Findings[0]

@@ -56,6 +56,8 @@ func (reg *Registry) diagnoseCLI(ctx context.Context, args []string, out io.Writ
 	var previous, current int
 	bindExpectedCount(fs, "expected-previous-count", "Nginx 前窗筛选后的独立请求计数（正整数）", &previous)
 	bindExpectedCount(fs, "expected-current-count", "Nginx 当前窗筛选后的独立请求计数（正整数）", &current)
+	var criMessage string
+	bindCRIMessage(fs, &criMessage)
 	var apiP95MS int
 	bindAPIP95(fs, &apiP95MS)
 	singleString(fs, &opts.Service, "service", "服务名，单独读取 Nginx 时默认 nginx，其他模式必填")
@@ -74,6 +76,9 @@ func (reg *Registry) diagnoseCLI(ctx context.Context, args []string, out io.Writ
 		return err
 	}
 	usage := errors.New("请指定数据源和文件，联合排查、cri、app 和 outcomes 模式需指定服务名，详见 diagnose -h")
+	if criMessage != "" && (source != "cri" || files.outcomes.config != "") {
+		return usage
+	}
 	if path == "" || apiP95MS != 0 && source != "nginx" && source != "cri" {
 		return usage
 	}
@@ -106,7 +111,7 @@ func (reg *Registry) diagnoseCLI(ctx context.Context, args []string, out io.Writ
 		}
 		return diagnoseCRI(ctx, path, outcomes.CRIOptions{
 			Options: outcomes.Options{Service: opts.Service, End: opts.End, Duration: opts.Duration, Mapping: files.outcomes.mapping},
-			Route:   opts.Route, Method: opts.Method,
+			Route:   opts.Route, Method: opts.Method, RequestMessage: criMessage,
 		}, apiP95MS, *asJSON, out)
 	}
 	if source == "app" || source == "outcomes" {
@@ -145,6 +150,15 @@ func (reg *Registry) diagnoseCLI(ctx context.Context, args []string, out io.Writ
 	}
 	access, err := readExport(path, func(r io.Reader) (nginxlog.Result, error) { return nginxlog.Read(ctx, r, opts) })
 	if err != nil {
+		var empty *nginxlog.EmptyWindowError
+		if errors.As(err, &empty) {
+			if previous != 0 && previous != empty.Previous {
+				return fmt.Errorf("nginx: previous window: expected %d requests, actual %d", previous, empty.Previous)
+			}
+			if current != 0 && current != empty.Current {
+				return fmt.Errorf("nginx: current window: expected %d requests, actual %d", current, empty.Current)
+			}
+		}
 		return err
 	}
 	if previous != 0 && previous != access.Previous.Requests {

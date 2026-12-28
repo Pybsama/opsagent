@@ -69,3 +69,49 @@ func TestInvalidExpectedCounts(t *testing.T) {
 		}
 	}
 }
+
+func TestExpectedCountsWithEmptyWindow(t *testing.T) {
+	raw, err := os.ReadFile("../../examples/nginx/timed.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := bytes.Split(raw, []byte("\n"))
+	for _, tc := range []struct {
+		name, flag, expected, baseline string
+		data                           []byte
+	}{
+		{"current", "--expected-current-count", "current window: expected 3 requests, actual 0", "previous=2 current=0", bytes.Join(lines[:4], []byte("\n"))},
+		{"previous", "--expected-previous-count", "previous window: expected 2 requests, actual 0", "previous=0 current=3", bytes.Join(lines[4:], []byte("\n"))},
+		{"neither", "--expected-current-count", "current window: expected 3 requests, actual 0", "no matching requests", []byte{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "private.log")
+			if err := os.WriteFile(path, tc.data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			base := []string{"diagnose", "--source", "nginx", "--file", path, "--method", "GET", "--route", "/orders/:id", "--duration", "30m", "--end", "2026-01-08T10:00:00+08:00"}
+			for _, jsonMode := range []bool{false, true} {
+				for _, withCount := range []bool{false, true} {
+					args := append([]string(nil), base...)
+					if jsonMode {
+						args = append(args, "--json")
+					}
+					want := tc.baseline
+					if withCount {
+						count := "3"
+						if tc.name == "previous" {
+							count = "2"
+						}
+						args = append(args, tc.flag, count)
+						want = tc.expected
+					}
+					var out, diag bytes.Buffer
+					code := execute(context.Background(), args, &out, &diag)
+					if code == 0 || out.Len() != 0 || !strings.Contains(diag.String(), want) || strings.Contains(diag.String(), path) {
+						t.Fatalf("json=%t count=%t: exit=%d stdout=%q stderr=%q", jsonMode, withCount, code, out.String(), diag.String())
+					}
+				}
+			}
+		})
+	}
+}

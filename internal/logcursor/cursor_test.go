@@ -319,3 +319,24 @@ func TestConcurrentConsumerCannotEmitBeforeCommit(t *testing.T) {
 	}
 	expect(t, o, "", 2, false, false, "")
 }
+
+func TestBatchSnapshotIncludesOnlyBytesPresentAtOpen(t *testing.T) {
+	o := fixture(t, "")
+	check(t, Consume(context.Background(), o, func(b Batch) error {
+		appendLog(t, o, "a\nb\n")
+		if b.HasCheckpoint || b.SnapshotBytes != 0 || b.End != 0 {
+			t.Fatal("first empty snapshot included a later append or an unknown checkpoint")
+		}
+		return nil
+	}))
+	o.MaxBytes = 2
+	check(t, Consume(context.Background(), o, func(b Batch) error {
+		appendLog(t, o, "c\n")
+		if !b.HasCheckpoint || b.SnapshotBytes != 4 || b.Start != 0 || b.End != 2 || !b.More {
+			t.Fatal("expected a zero-offset checkpoint and two bytes left in the snapshot")
+		}
+		return nil
+	}))
+	o.MaxBytes = 4
+	expect(t, o, "b\nc\n", 2, false, false, "")
+}

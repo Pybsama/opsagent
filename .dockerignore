@@ -28,6 +28,7 @@
 !pkg/redisstats/*.go
 !pkg/provider/*.go
 !pkg/sdk/*.go
+!pkg/victorialogs/*.go
 **/*_test.go
 
 # Keep this list in sync with the explicit go:embed paths in examples/embed.go.

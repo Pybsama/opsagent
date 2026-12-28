@@ -2,17 +2,138 @@
 
 ## Unreleased
 
-- [告警排序](docs/monitor-ai.md)新增 DeepSeek 官方接口与 OpenAI Responses API，显式选择 Ollama Cloud 时默认使用 DeepSeek V4.1 Flash 1214 和 max 思考，支持进程级次数预算、单次输出上限和已知或未知用量统计。
-- [Monitor ranking](docs/monitor-ai.md#english) adds opt-in DeepSeek and OpenAI providers, per-process admission limits, output caps and explicit accounting for missing usage.
+- [交叉分析与复核质量](docs/review-quality.md) · 按请求统计慢请求与业务失败交集，为模型校验失败提供固定原因码，并在本地评估排查优先级。Discovery can now compare overlapping failures and latency, explain rejected model replies and report agreement with a local triage heuristic.
 
-- [单服务 CRI 导出](examples/cri)支持固定窗口和监控。`tail` 在 Linux 和 macOS 上按检查点汇总 CRI 或业务结果 JSONL，报告轮转和截断缺口。
-- [CRI replay and incremental reads](examples/cri#english) add fixed-window diagnosis, monitoring and resumable local batches with rotation and truncation warnings.
+- [接口告警复核](docs/discovery.md#ai-复核开发版) · 发现模式可显式启用 `--discovery-rca --ai`，在通知处理后按汇总证据复核最多一个告警接口。Optional AI review ranks two leads for at most one eligible route per alert change. Local alerts and notifications stay unchanged.
 
-- [业务结果回放](examples/outcomes)支持按服务映射结果码，区分 HTTP 200 下的业务失败、取消、未知和独立的 5xx 计数。附[可复现的运行资源记录](docs/resources.md)。
-- [Business outcomes](examples/outcomes#english) adds local per-service result mappings, standalone diagnosis, joint replay and monitoring. [Reproduce CPU and memory measurements](docs/resources.md).
+- [依赖证据](docs/discovery.md) · `--vl-dependencies` 区分单次请求与同窗资源指标，标明缺口和冲突，并合并重叠耗时。Opt in to structured MySQL, Redis and RabbitMQ evidence without double-counting overlapping operations.
 
-- [持续偏慢诊断](docs/guide.md#持续偏慢的接口源码版)支持在快照、Nginx 回放和监控中显式指定 `--api-p95-ms`。默认规则不变。Nginx 双窗汇总新增 P50 与 P99。更改阈值后请使用独立的监控历史文件。
-- [API latency](docs/guide.en.md#sustained-api-latency-source-checkout) adds an optional P95 threshold, a two-window signal and `sdk.Client.WithAPIP95ThresholdMS`. Nginx summaries add `p50_ms` and `p99_ms`. Users constructing `nginxlog.Window` in Go should use keyed fields. The API snapshot schema is unchanged.
+- [应用事件关联](docs/discovery.md) · 发现模式可选 `--vl-trace-field`，按服务、窗口与请求标识核对应用事件，报告关联覆盖率和证据缺口。VictoriaLogs can optionally correlate application events with selected samples and report coverage without retaining identifiers.
+
+- [接口初诊](docs/discovery.md) · 新增 `monitor --discovery-rca`，在独立历史库中保留有限请求摘要，展示异常事实、证据缺口和下一步检查。Opt in to local triage for CRI or VictoriaLogs discovery with a fresh history file. Local triage alone adds no queries or model calls.
+
+## v0.8.0
+
+**接口自动发现与历史基线 · Automatic route discovery and historical baselines**
+
+用一份 CRI 日志或限定服务的只读 VictoriaLogs 查询发现异常接口。无需先列出每条路径，也无需模型密钥。[使用说明与控制台截图](https://github.com/sky-bai/opsagent/blob/v0.8.0/docs/discovery.md)
+
+- **发现变慢的接口**　优先比较前 7 天同一 UTC 时段，历史不足时改用之前 7 个窗口。至少 3 个合格窗口才计算 P95 中位数。达到正基线的 2 倍且增加至少 100 ms 时触发相对告警。
+- **识别小流量异常和业务失败**　默认 1–4 次请求只观察，5–19 次可按重复慢请求或业务失败告警，20 次起启用常规 P95 和 5xx 规则。支持按接口覆盖阈值、观察单次极慢请求、展开嵌套 JSON 和单列 HTTP 200 中的业务失败。
+- **核对证据**　控制台展示样本量、异常原因和历史对比。支持固定窗口回放，查询统计反映客户端开销。多接口 CRI 监控连续两轮读到半行才发出共享提醒，保留各接口的告警和冷却状态。
+
+Discover routes in one pass over a CRI log or through service-scoped, read-only VictoriaLogs queries. No model key is required. [Guide and screenshots](https://github.com/sky-bai/opsagent/blob/v0.8.0/docs/discovery.md#english)
+
+- Compare P95 with the median of at least three eligible windows from seven prior daily UTC slots, falling back to seven recent windows. Relative alerts require both 2× the positive baseline and a 100 ms increase.
+- Watch isolated extreme requests, alert on repeated failures in sparse traffic and override thresholds per route. Extract nested JSON and distinguish business failures within HTTP 200 responses.
+- Review sample counts, alert reasons and client query costs, or replay a fixed window. Multi-route CRI monitoring now confirms a partial line on the second poll and preserves route alert state.
+
+### 离线体验 · Try it offline
+
+在原生包解压目录执行以下命令，用虚构数据验证基线、路径隐藏和重启去重。Run this from an extracted native archive with Python 3 to test discovery on synthetic data.
+
+```sh
+python3 scripts/check-discovery.py ./opsagent
+```
+
+### 升级与限制 · Upgrade and limits
+
+升级前备份程序和历史库。启用发现、更换数据源或修改策略时新建独立历史库。每窗最多 512 个接口，报告最多展示 64 个。默认路由 ID 可被猜测，请谨慎开启模板显示。
+
+Back up the binary and history together. Use fresh private history for discovery and source or policy changes. Reports display up to 64 of 512 routes per window. Route hashes are guessable. Review paths before enabling templates. macOS binaries have no Developer ID signature or notarization. The Linux amd64 container is for offline replay. [Installation and rollback](https://github.com/sky-bai/opsagent/blob/v0.8.0/RELEASING.md)
+
+Thanks to @Pybsama for testing saved route rankings across restarts in #102. [Full comparison](https://github.com/sky-bai/opsagent/compare/v0.7.0...v0.8.0)
+
+## v0.7.0
+
+**一份日志，分别监控多个接口 · One CRI stream, independent route alerts**
+
+### 从一个接口扩展到八个
+
+- 用 `monitor --live --cri-follow --cri-routes` 在同一服务中选择 2 至 8 个接口。一个读取位置，按接口统计 P95、慢请求占比和 HTTP 5xx，分别告警和恢复。原单接口命令保持可用。
+- 看板保留最近 60 分钟的接口趋势。`--cri-min-requests` 默认 1，可提高延迟告警和恢复所需的样本数。达到 5xx 阈值仍会告警。`idle` 区分目标接口空闲与整个日志流缺少证据，`stream.triage` 给出只读核查建议。
+- `explain-trace` 分析单次请求中子调用未覆盖的时间。空白可能来自等待、计算或缺少埋点，不能直接认定根因。
+
+### Try the native archive · 解压后离线验证
+
+```sh
+./opsagent explain-trace \
+  --file examples/incidents/device-command-polling/spans.jsonl \
+  --trace aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --service orders --json
+```
+
+The synthetic request takes 1,640 ms. Overlapping direct children cover 30 ms in total, leaving 1,610 ms to investigate. No account or model is required.
+
+Follow [the multi-route walkthrough](https://github.com/sky-bai/opsagent/blob/v0.7.0/docs/cri-follow.md#multi-route-monitoring) to monitor 2–8 routes with one reader, independent alerts, low-volume safeguards and an hour of persisted minute trends. See [the eight-route Linux test](https://github.com/sky-bai/opsagent/blob/v0.7.0/docs/resources/monitor-acceptance.md) for the workload, checks and resource measurements.
+
+### Upgrade · 升级
+
+保留原程序和历史库的配套备份。切换单接口和多接口、修改接口集合或别名、调整最低请求数时请使用新历史库。仅调整顺序无需换库。
+
+Back up the binary and history together before upgrading. Keep the original history for rollback. Use a fresh database when switching modes, changing the monitored routes or labels, or changing the minimum request count. [Upgrade guide](https://github.com/sky-bai/opsagent/blob/v0.7.0/RELEASING.md) · [All changes](https://github.com/sky-bai/opsagent/compare/v0.6.0...v0.7.0)
+
+## v0.6.0
+
+**Growing CRI logs, rolling latency and gap alerts · 持续日志监控与完整性告警**
+
+### 接口变慢时，先看最近五分钟
+
+- `monitor --live --cri-follow` 现在可以持续读取一个接口的容器日志。按匹配请求计算滚动 P95、达到耗时阈值的条数和占比、HTTP 5xx 比例。看板同时显示文件积压和历史缺口。无需模型密钥。
+- `tail` 在有积压时每轮可连续读取多批。使用 `--archive-prefix` 可续读已重命名的文件，保存多文件检查点。原地截断可能永久删除未读数据。发现历史缺口后需要人工核实，积压清零不会自动解除警告。
+- 单次 `diagnose --source cri` 显式指定 `--api-p95-ms` 时新增 `latency_limit`。混合日志的 Go 示例见 [#79](https://github.com/sky-bai/opsagent/pull/79)，慢请求统计见 [#82](https://github.com/sky-bai/opsagent/pull/82)。
+
+### Try the native archive · 解压后离线验证
+
+```sh
+./opsagent diagnose --source cri --service orders-api \
+  --file examples/cri/mixed.cri --cri-request-message request.done \
+  --method POST --route /checkout --api-p95-ms 2100 --json
+```
+
+Two of six records match. One request reaches 2,100 ms, so `latency_limit.rate` is 0.5. HTTP 200 alone cannot establish a business outcome. See the [incremental monitor walkthrough](https://github.com/sky-bai/opsagent/blob/v0.6.0/docs/cri-follow.md) for a live, synthetic example and the [Go SDK example](https://github.com/sky-bai/opsagent/tree/v0.6.0/examples/sdk-client/crirequests) for stdin filtering.
+
+### Upgrade · 升级
+
+For incremental monitoring, use a dedicated new `--history` file. Existing fixed-export monitors keep their defaults. Use a new checkpoint to enable numbered archives in `tail`. An incomplete or stale sample cannot clear an incident. In-place truncation can destroy unread bytes. Reconcile a historical gap before starting a new history.
+
+增量监控要使用独立的新历史库。给 `tail` 开启编号归档时需新建检查点。Go SDK 的 `CRIOptions` 和 `CRIResult` 增加了字段，按位置初始化的客户端需改用具名字段。Use keyed literals for these two public Go structs. Run SDK tests before upgrading.
+
+[Full comparison / 完整变更](https://github.com/sky-bai/opsagent/compare/v0.5.0...v0.6.0)
+
+## v0.5.0
+
+**API latency and business outcomes · 接口耗时与业务结果诊断**
+
+Find routes with persistently high latency, distinguish an HTTP 200 from a successful operation and follow the evidence through recovery. The demo uses fictional data and requires no model key.
+
+**升级注意 · Nginx history**
+
+升级后首次使用 Nginx 监控时，请给 `--history` 指定一个新文件。停止旧监控后，可用 `./opsagent dashboard --history old.db` 只读浏览原记录。新库不继承旧告警及冷却状态。
+
+Use a fresh Nginx history file even if you keep the defaults. History now checks the route and window to prevent a healthy endpoint from clearing a different endpoint’s alert. Old files remain readable in the dashboard.
+
+### 离线体验 · Try it offline
+
+解压原生程序包，执行以下命令，打开 [本机控制台](http://127.0.0.1:8787/)。选择 `/orders/:id`，观察慢请求、缺失、低样本与恢复。按 Ctrl+C 结束演练。
+
+```sh
+./opsagent monitor --demo --every 5s --dashboard 8787
+```
+
+[Dashboard guide / 控制台指南](https://github.com/sky-bai/opsagent/blob/v0.5.0/docs/monitor.md) · [Preview / 预览](https://github.com/sky-bai/opsagent/blob/v0.5.0/docs/assets/route-trend.png)
+
+### 功能与限制 · Highlights and limits
+
+- **慢接口排行与趋势**　用 `--rank-routes` 配置 Nginx 路由模板，按当前窗口 P95 排行。趋势图和键盘可访问的明细表展示 P50、P95、P99，区分真实零值、低样本与缺失。The local chart uses the latest check and up to 100 saved transitions. Repeated checks are not a continuous time series.
+- **持续偏慢**　用 `--api-p95-ms` 在快照、Nginx 回放和监控中检查绝对耗时。原有相对规则仍然生效。The Go SDK adds `WithAPIP95ThresholdMS`. Use keyed literals for `nginxlog.Window` and `outcomes.CRIOptions`. Snapshot JSON is unchanged.
+- **业务结果**　[按服务映射结果码](https://github.com/sky-bai/opsagent/tree/v0.5.0/examples/outcomes)，识别 HTTP 200 下的业务失败，取消和未知结果不进入失败率分母。Business outcomes and HTTP 5xx counts are independent.
+- **容器日志**　[按消息、方法和路径筛选单服务 CRI 日志](https://github.com/sky-bai/opsagent/tree/v0.5.0/examples/cri)。Linux 和 macOS 可用 `tail` 断点续读 CRI 或业务结果 JSONL，并报告轮转或截断缺口。The monitor checks a fixed export each round. Incremental batches do not send notifications or call a model.
+- **可选云端排序**　[DeepSeek、OpenAI Responses 和 Ollama Cloud](https://github.com/sky-bai/opsagent/blob/v0.5.0/docs/monitor-ai.md) 默认关闭。显式开启后会发送汇总证据，可能产生费用。The default budget is three attempts per monitor process. Restarts reset the counter. Unknown usage is tracked separately. This is not a billing cap.
+- **源码示例**　[慢接口与恢复](https://github.com/sky-bai/opsagent/tree/v0.5.0/examples/incidents/steady-latency) · [设备指令轮询](https://github.com/sky-bai/opsagent/tree/v0.5.0/examples/incidents/device-command-polling) · [Markdown 交接报告](https://github.com/sky-bai/opsagent/tree/v0.5.0/examples/sdk-client/markdown) · [消息队列清空](https://github.com/sky-bai/opsagent/tree/v0.5.0/examples/sdk-client/mqdiag) · [Synthetic resource measurements](https://github.com/sky-bai/opsagent/blob/v0.5.0/docs/resources.md)
+
+感谢 [@walmart4676](https://github.com/walmart4676) 和 [@yaoboyuzuishuai](https://github.com/yaoboyuzuishuai) 贡献示例、回归测试、排行、趋势图和历史隔离修复。
+
+[Full comparison / 完整变更](https://github.com/sky-bai/opsagent/compare/v0.4.0...v0.5.0)
 
 ## v0.4.0
 

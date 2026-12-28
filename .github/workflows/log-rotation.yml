@@ -1,0 +1,81 @@
+name: Linux log rotation
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/log-rotation.yml'
+      - 'scripts/log_rotation.py'
+      - 'scripts/test_log_rotation.py'
+      - 'internal/logcursor/**'
+      - 'internal/app/tail*.go'
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    name: CRI / ${{ matrix.scenario }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [control, drained, rename, recreate, truncate, backlog, offline]
+    env:
+      CGO_ENABLED: '0'
+      GOWORK: 'off'
+      GOTOOLCHAIN: local
+      SCENARIO: ${{ matrix.scenario }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Check the measurement harness and build the CLI
+        run: |
+          python3 -B -m unittest discover -s scripts -p test_log_rotation.py
+          go mod download
+          go mod verify
+          go build -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w' -o "$RUNNER_TEMP/opsagent" ./cmd/opsagent
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: 7ef53963714b9a435f1c551e657c5ba543f93144
+          path: baseline
+      - name: Build the last pre-recovery reader
+        working-directory: baseline
+        run: |
+          go mod download
+          go mod verify
+          go build -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w' -o "$RUNNER_TEMP/before" ./cmd/opsagent
+      - name: Compare both readers on one rotating file
+        run: |
+          status=0
+          python3 -B scripts/log_rotation.py "$RUNNER_TEMP/opsagent" "$SCENARIO" \
+            --baseline "$RUNNER_TEMP/before" > "$RUNNER_TEMP/rotation.json" || status=$?
+          jq -ec --arg baseline_sha "$(git -C baseline rev-parse HEAD)" \
+            --arg sha "$(git rev-parse HEAD)" --arg go "$(go version)" \
+            --arg python "$(python3 --version)" --arg kernel "$(uname -sr)" \
+            --argjson cpus "$(nproc)" --arg image "$ImageVersion" \
+            '. + {sha: $sha, baseline_sha: $baseline_sha, go: $go, python: $python, kernel: $kernel, cpus: $cpus, image: $image}' \
+            "$RUNNER_TEMP/rotation.json" > "$RUNNER_TEMP/result.json"
+          echo "ROTATION_RESULT $(cat "$RUNNER_TEMP/result.json")"
+          for variant in baseline current; do
+            missing=$(jq -r --arg variant "$variant" '.[$variant].missing' "$RUNNER_TEMP/result.json")
+            if (( missing > 0 )); then
+              echo "::warning::$SCENARIO $variant skipped $missing rows across rotation boundaries"
+            fi
+          done
+          {
+            echo "### CRI rotation · $SCENARIO"
+            echo '```json'
+            jq 'del(.baseline.batches, .current.batches)' "$RUNNER_TEMP/result.json"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"

@@ -28,10 +28,11 @@ type fields struct {
 	stamp, method, uri, code, elapsed string
 }
 
-// Only the per-line visitor needs the method and exact status. Read keeps
+// Only the per-line visitor needs the path, method and exact status. Read keeps
 // just the reduced sample so it never retains references to whole lines.
 type record struct {
 	sample
+	path   string
 	method string
 	status int
 }
@@ -81,7 +82,7 @@ func parseRecord(line []byte, format string, match filter) (record, bool, error)
 	if err != nil || ms > 86_400_000 {
 		return record{}, false, errBadTime
 	}
-	rec := record{sample{at.UTC(), int(ms), status >= 500}, f.method, int(status)}
+	rec := record{sample{at.UTC(), int(ms), status >= 500}, path, f.method, int(status)}
 	return rec, match.matches(f.method, path), nil
 }
 

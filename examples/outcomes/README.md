@@ -1,8 +1,8 @@
 # HTTP 200 也可能包含业务失败
 
-[English](#english) · [运行开销](../../docs/resources.md) · [回到 OpsAgent](../../README.md)
+[English](#english) · [运行开销](https://github.com/sky-bai/opsagent/blob/v0.8.0/docs/resources.md) · [回到 OpsAgent](https://github.com/sky-bai/opsagent/tree/v0.8.0)
 
-仓库里有两份虚构的业务结果导出。订单和标签服务都返回代码 `42`，在各自的字典里分别表示失败和成功。在源码根目录构建 `go build -o opsagent ./cmd/opsagent`，或使用包含本目录的原生包。v0.4.0 不包含本功能。
+仓库里有两份虚构的业务结果导出。订单和标签服务都返回代码 `42`，在各自的字典里分别表示失败和成功。在源码根目录构建 `go build -o opsagent ./cmd/opsagent`，或直接在 v0.8.0 原生包解压目录中运行。
 
 ```sh
 ./opsagent diagnose --source outcomes --service orders-api \
@@ -42,7 +42,7 @@ Nginx 确定当前窗口。`--route` 和 `--method` 仅过滤 Nginx，业务结�
 
 ## English
 
-Run the first two commands from the repository root after building the CLI. Compare the same result code in two service-specific maps. The six order rows include two successes, two failures (one HTTP 200), one cancellation and one unknown. One of the failures also has HTTP 503. Failure rate is 2/4. Only successes and failures count toward the denominator. Zero decidable rows yield JSON `null`.
+Run the first two commands from the unpacked v0.8.0 native archive or the repository root after building the CLI. Compare the same result code in two service-specific maps. The six order rows include two successes, two failures (one HTTP 200), one cancellation and one unknown. One of the failures also has HTTP 503. Failure rate is 2/4. Only successes and failures count toward the denominator. Zero decidable rows yield JSON `null`.
 
 Each JSONL record requires RFC3339 `time`, the same `service` and integer HTTP `status`. Supply either an explicit `outcome` or a `result_code` to look up in a local `--outcome-map`. Use one row per completed request. Absent or unmapped codes count as unknown. Invalid classifications, conflicting fields, duplicate keys, mismatched services and empty windows fail closed. Use only sanitized exports. Limits are 8 MiB per file, less than 16 KiB per line and 64 KiB per map.
 

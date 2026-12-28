@@ -1,0 +1,67 @@
+name: Linux CRI monitor acceptance
+
+on:
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: Continuous monitoring time in minutes
+        required: true
+        type: choice
+        default: '60'
+        options: ['10', '60', '120']
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/monitor-acceptance.yml'
+      - 'scripts/monitor_*.py'
+      - 'scripts/test_monitor_*.py'
+
+permissions:
+  contents: read
+
+jobs:
+  accept:
+    name: Eight routes / ${{ inputs.minutes || '10' }} minutes
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ inputs.minutes == '120' && 145 || inputs.minutes == '60' && 85 || 20 }}
+    env:
+      MINUTES: ${{ inputs.minutes || '10' }}
+      CGO_ENABLED: '0'
+      GOWORK: 'off'
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Verify fixtures and build the instrumented CLI
+        run: |
+          python3 -B -m unittest discover -s scripts -p 'test_monitor_*.py'
+          go mod download
+          go mod verify
+          go build -tags opsagent_soak -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w' -o "$RUNNER_TEMP/opsagent" ./cmd/opsagent
+      - name: Check live reports, minute history and restart
+        run: |
+          data="$RUNNER_TEMP/acceptance.json"
+          python3 -B scripts/monitor_acceptance.py "$RUNNER_TEMP/opsagent" --minutes "$MINUTES" --output "$data"
+          jq -ec --arg sha "$(git rev-parse HEAD)" --arg go "$(go version)" \
+            --arg python "$(python3 --version)" --arg kernel "$(uname -sr)" \
+            --argjson cpus "$(nproc)" --arg image "$ImageVersion" \
+            --argjson run_id "$GITHUB_RUN_ID" --argjson run_attempt "$GITHUB_RUN_ATTEMPT" \
+            'del(.samples,.rounds,.cri_trend) + {sha: $sha, go: $go, python: $python, kernel: $kernel,
+            cpus: $cpus, image: $image, run_id: $run_id, run_attempt: $run_attempt}' \
+            "$data" > "$RUNNER_TEMP/summary.json"
+          echo "MONITOR_SUMMARY $(cat "$RUNNER_TEMP/summary.json")"
+          jq -r '.samples | range(0; length; 30) as $i | "MONITOR_SAMPLES " + (.[$i:$i+30] | tojson)' "$data"
+          jq -r '.rounds | range(0; length; 30) as $i | "MONITOR_ROUNDS " + (.[$i:$i+30] | tojson)' "$data"
+          jq -r '.cri_trend[] | "MONITOR_POINT " + tojson' "$data"
+          {
+            echo "### CRI monitor · synthetic $MINUTES-minute workload"
+            echo '```json'
+            jq . "$RUNNER_TEMP/summary.json"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

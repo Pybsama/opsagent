@@ -68,16 +68,24 @@ func (opts Options) parse(line []byte) (record, bool, error) {
 	return rec, true, nil
 }
 
+func recordTime(ts string) (time.Time, bool) {
+	if !timestamp.MatchString(ts) {
+		return time.Time{}, false
+	}
+	at, err := time.Parse(time.RFC3339Nano, ts)
+	at = at.UTC()
+	return at, err == nil && !at.IsZero() && at.Year() >= 1 && at.Year() <= 9999
+}
+
 // The caller chooses the authoritative time source for the input format.
 func (opts Options) classify(ts string, obj map[string]any) (record, bool) {
 	number, _ := obj["status"].(json.Number)
 	status, err := number.Int64()
-	if obj["service"] != opts.Service || !timestamp.MatchString(ts) || err != nil || status < 100 || status > 599 {
+	if obj["service"] != opts.Service || err != nil || status < 100 || status > 599 {
 		return record{}, false
 	}
-	at, err := time.Parse(time.RFC3339Nano, ts)
-	at = at.UTC()
-	if err != nil || at.IsZero() || at.Year() < 1 || at.Year() > 9999 {
+	at, ok := recordTime(ts)
+	if !ok {
 		return record{}, false
 	}
 	rec := record{at: at, status: int16(status), outcome: "unknown"}

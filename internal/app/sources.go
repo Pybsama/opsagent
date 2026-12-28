@@ -19,6 +19,7 @@ import (
 // A short measurement cannot satisfy a historical provider.Query. Keep the
 // actual observation bounds even when joining a larger access-log window.
 type sourceSample struct {
+	Ranking *routeRanking  `json:"route_ranking,omitempty"`
 	Service string         `json:"service"`
 	Source  string         `json:"source"`
 	Start   time.Time      `json:"start"`
@@ -40,7 +41,7 @@ func (reg *Registry) validSample(s sourceSample) bool {
 	group := metricGroup(s.Source)
 	tool, ok := reg.byName[group]
 	elapsed := s.End.Sub(s.Start)
-	return ok && servicePattern.MatchString(s.Service) && !s.Start.IsZero() && elapsed > 0 &&
+	return ok && s.Ranking == nil && servicePattern.MatchString(s.Service) && !s.Start.IsZero() && elapsed > 0 &&
 		elapsed <= time.Minute && (s.Source == "mysql" || elapsed >= 100*time.Millisecond) &&
 		tool.validate(s.Metrics) == nil
 }

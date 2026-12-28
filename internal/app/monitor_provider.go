@@ -16,8 +16,14 @@ var openAIRank = cloudProvider{
 func rankSchema(in rcaInput) map[string]any {
 	ids := make([]string, 0, len(in.Candidates))
 	var sources []string
+	counters := []string{""}
 	for _, c := range in.Candidates {
 		ids = append(ids, c.ID)
+		for _, ref := range c.Counter {
+			if !slices.Contains(counters, ref) {
+				counters = append(counters, ref)
+			}
+		}
 		for _, s := range c.Support {
 			if !slices.Contains(sources, s) {
 				sources = append(sources, s)
@@ -32,7 +38,7 @@ func rankSchema(in rcaInput) map[string]any {
 	return map[string]any{
 		"type": "object", "additionalProperties": false,
 		"properties": map[string]any{
-			"primary": enum(ids...), "evidence": enum(sources...), "counter": enum(""), "incident_id": enum(""), "alternative": enum(alternative...),
+			"primary": enum(ids...), "evidence": enum(sources...), "counter": enum(counters...), "incident_id": enum(""), "alternative": enum(alternative...),
 		},
 		"required": []string{"primary", "evidence", "counter", "incident_id", "alternative"},
 	}
@@ -63,25 +69,37 @@ func rankBody(p cloudProvider, in rcaInput, limit int, thinking string) ([]byte,
 	}
 }
 
-func rankAnswer(p cloudProvider, raw []byte, run *cloudRun) (string, error) {
+// Return only local reason codes, never provider text or decoder errors.
+func rankAnswer(p cloudProvider, raw []byte, run *cloudRun) (string, string) {
 	if len(raw) > 65536 {
-		return "", errModelOutput
+		return "", "response_size"
 	}
+	var text string
+	var err error
 	switch p.command {
 	case openAIRank.command:
-		return openAIAnswer(raw, run)
+		text, err = openAIAnswer(raw, run)
 	case deepSeek.command:
-		text, _, err := decodeDeepSeek(raw, run)
-		return text, err
+		text, _, err = decodeDeepSeek(raw, run)
 	case ollamaCloud.command:
-		reply, _, err := decodeOllama(raw, run)
-		if err != nil || len(reply.Message.Calls) != 0 {
-			return "", errModelOutput
+		reply, _, decodeErr := decodeOllama(raw, run)
+		if reply.Error == "" && reply.Reason == "length" {
+			return "", "truncated"
 		}
-		return reply.Message.Content, nil
+		if reply.Error == "" && len(reply.Message.Calls) != 0 {
+			return "", "tool_call"
+		}
+		if decodeErr != nil {
+			return "", "envelope"
+		}
+		return reply.Message.Content, ""
 	default:
-		return "", errModelOutput
+		return "", "envelope"
 	}
+	if err != nil {
+		return "", "envelope"
+	}
+	return text, ""
 }
 
 func openAIAnswer(raw []byte, run *cloudRun) (string, error) {

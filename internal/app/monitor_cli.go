@@ -2,9 +2,11 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"os"
 	"slices"
@@ -12,14 +14,22 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sky-bai/opsagent/pkg/nginxlog"
 	"github.com/sky-bai/opsagent/pkg/notify"
+	"github.com/sky-bai/opsagent/pkg/outcomes"
 )
 
 type monitorConfig struct {
+	policyFile                          string
+	rules                               discoveryRules
+	vl                                  victoriaInput
+	stream                              streamConfig
+	ranking                             *nginxlog.RouteRanking
+	rankMin, rankLimit                  int
 	thinking                            string
 	aiProvider                          string
 	maxOutput                           int
-	cri, method                         string
+	cri, method, criMessage             string
 	outcomes                            outcomeInput
 	service, history, nginx, app, route string
 	sources                             []string
@@ -34,15 +44,23 @@ func parseMonitor(ctx context.Context, args []string, out io.Writer) (monitorCon
 	fs := flag.NewFlagSet("monitor", flag.ContinueOnError)
 	var c monitorConfig
 	c.outcomes.bind(fs)
+	bindCRIMessage(fs, &c.criMessage)
 	bindAPIP95(fs, &c.apiP95MS)
 	fs.BoolVar(&c.demo, "demo", false, "只用内置演练数据，禁止外发")
 	live := fs.Bool("live", false, "允许读取已授权的实例或固定日志导出")
-	singleString(fs, &c.cri, "cri-file", "单服务 CRI 固定导出，不能与其他日志源同用")
+	singleString(fs, &c.cri, "cri-file", "单服务 CRI 文件，默认固定导出，不能与其他日志源同用")
+	c.stream.bind(fs)
+	singleString(fs, &c.policyFile, "discovery-policy", "自动发现本地 JSON 策略，包含按路由阈值与业务成功码")
+	c.vl.bind(fs)
 	singleString(fs, &c.method, "method", "CRI 请求方法（精确匹配）")
 	singleString(fs, &c.service, "service", "非敏感服务标签，通知会包含此标签")
 	sources := fs.String("sources", "", "逗号分隔 mysql,redis,rabbitmq,aliyun")
 	singleString(fs, &c.nginx, "nginx-file", "最近两窗的 Nginx 固定导出，按整分钟对齐")
 	singleString(fs, &c.route, "route", "可选 Nginx 或 CRI 路由模板")
+	var templates string
+	singleString(fs, &templates, "rank-routes", "慢接口排行，按顺序匹配逗号分隔的非敏感 Nginx 路由模板（最多 32 个）")
+	fs.IntVar(&c.rankMin, "rank-min-requests", 20, "每条路由进入排行的最少当前窗请求数")
+	fs.IntVar(&c.rankLimit, "rank-limit", 10, "按 P95 降序展示的最大行数（1 至 20）")
 	singleString(fs, &c.app, "app-log", "当前窗的应用事件固定导出")
 	fs.DurationVar(&c.window, "window", 5*time.Minute, "单个日志窗口的时长（1m 至 24h 的整分钟）")
 	fs.BoolVar(&c.plain, "plain-loopback", false, "仅 MySQL、Redis 和 RabbitMQ 回环 IP 允许明文")
@@ -50,7 +68,7 @@ func parseMonitor(ctx context.Context, args []string, out io.Writer) (monitorCon
 	fs.DurationVar(&c.every, "every", time.Minute, "每轮结束后等待时间，5s 至 24h")
 	fs.DurationVar(&c.cooldown, "cooldown", 10*time.Minute, "相邻两次告警外发的最小间隔，1m 至 24h，恢复通知除外")
 	fs.BoolVar(&c.once, "once", false, "仅检查一次，打印一行 JSON 后退出")
-	fs.StringVar(&c.history, "history", "", "专用本地历史库，默认只在内存保留最近 100 条变更")
+	fs.StringVar(&c.history, "history", "", "专用本地历史库，切换 Nginx 路由或窗口请换文件，默认只在内存保留最近 100 条变更")
 	fs.IntVar(&c.port, "dashboard", 0, "在 127.0.0.1 指定端口提供只读控制台，默认关闭")
 	fs.BoolVar(&c.ai, "ai", false, "允许将异常聚合指标交给指定云端模型排序，可能计费")
 	singleString(fs, &c.aiProvider, "ai-provider", "配合 --ai 选择 deepseek、openai 或 ollama-cloud（默认）")
@@ -62,6 +80,25 @@ func parseMonitor(ctx context.Context, args []string, out io.Writer) (monitorCon
 		return c, err
 	}
 	usage := errors.New("监控参数不匹配，请用 monitor --demo --once 或查看 monitor -h")
+	if err := c.loadDiscoveryPolicy(); err != nil {
+		return c, err
+	}
+	if err := c.configureVictoria(fs); err != nil {
+		return c, err
+	}
+	if err := c.configureStream(fs); err != nil {
+		return c, err
+	}
+	if hasFlag(fs, "rank-routes", "rank-min-requests", "rank-limit") {
+		if templates == "" || c.nginx == "" || c.route != "" || c.demo {
+			return c, usage
+		}
+		ranking, err := nginxlog.NewRouteRanking(strings.Split(templates, ","), c.rankMin, c.rankLimit)
+		if err != nil {
+			return c, err
+		}
+		c.ranking = ranking
+	}
 	if c.aiProvider == ollamaCloud.command && c.thinking == "" {
 		c.thinking = "max"
 	}
@@ -73,10 +110,13 @@ func parseMonitor(ctx context.Context, args []string, out io.Writer) (monitorCon
 			c.maxOutput = 4096
 		}
 	}
-	if c.apiP95MS != 0 && c.nginx == "" && c.cri == "" || c.demo == *live || c.every < 5*time.Second || c.every > 24*time.Hour || c.cooldown < time.Minute || c.cooldown > 24*time.Hour ||
+	if c.apiP95MS != 0 && c.nginx == "" && c.cri == "" && !c.vl.enabled || c.demo == *live || c.every < 5*time.Second || c.every > 24*time.Hour || c.cooldown < time.Minute || c.cooldown > 24*time.Hour ||
 		c.window < time.Minute || c.window > 24*time.Hour || c.window%time.Minute != 0 ||
 		(hasFlag(fs, "dashboard") && (c.port < 1 || c.port > 65535 || c.once)) || hasFlag(fs, "history") && c.history == "" ||
 		c.maxOutput == 0 || !c.validRankConfig() || (!c.ai && hasFlag(fs, "ai-budget", "ai-provider", "ai-max-output-tokens")) {
+		return c, usage
+	}
+	if c.criMessage != "" && !c.vl.enabled && (c.cri == "" || c.outcomes.config != "") {
 		return c, usage
 	}
 	if c.demo {
@@ -92,7 +132,7 @@ func parseMonitor(ctx context.Context, args []string, out io.Writer) (monitorCon
 		c.method != "" && c.cri == "" ||
 		c.route != "" && c.cri == "" && c.nginx == "" ||
 		c.outcomes.config != "" && c.outcomes.log == "" && c.cri == "" ||
-		hasFlag(fs, "window") && c.cri == "" && c.nginx == "" && c.app == "" && c.outcomes.log == "" {
+		hasFlag(fs, "window") && !c.vl.enabled && c.cri == "" && c.nginx == "" && c.app == "" && c.outcomes.log == "" {
 		return c, usage
 	}
 	if *sources != "" {
@@ -118,8 +158,20 @@ func parseMonitor(ctx context.Context, args []string, out io.Writer) (monitorCon
 			return c, err
 		}
 	}
-	if c.cri != "" {
-		if err := c.criOptions(time.Time{}).Validate(); err != nil {
+	if c.vl.enabled {
+		c.sources = append(c.sources, "victorialogs")
+	} else if c.cri != "" {
+		if c.stream.discover {
+			if err := outcomes.ScanCRIRequests(ctx, strings.NewReader(""), c.service, c.criMessage, func(outcomes.CRIRequestSample) error { return nil }); err != nil {
+				return c, err
+			}
+		} else if c.stream.follow {
+			for _, opts := range c.batchOptions() {
+				if err := opts.Validate(); err != nil {
+					return c, err
+				}
+			}
+		} else if err := c.criOptions(time.Time{}).Validate(); err != nil {
 			return c, err
 		}
 		c.sources = append(c.sources, "cri")
@@ -155,8 +207,15 @@ func (reg *Registry) monitorCLI(ctx context.Context, args []string, out io.Write
 		return err
 	}
 	scope := c.service + "/" + strings.Join(c.sources, ",") + c.outcomes.scope
-	if c.cri != "" {
-		scope += c.criScope()
+	if c.nginx != "" {
+		// Bind even the unfiltered case. Legacy journals cannot tell which
+		// route was monitored. Ranking options only affect local display.
+		scope += fmt.Sprintf("/nginx=%x", sha256.Sum256([]byte(c.route+"\x00"+c.window.String())))
+	}
+	if c.vl.enabled {
+		scope += c.victoriaScope()
+	} else if c.cri != "" {
+		scope += c.criScope() + c.stream.scope(c.cri)
 	}
 	if c.apiP95MS != 0 {
 		reg = reg.withAPIP95(c.apiP95MS)
@@ -171,6 +230,7 @@ func (reg *Registry) monitorCLI(ctx context.Context, args []string, out io.Write
 	}
 	defer j.close()
 	m := monitor{cfg: c, journal: j, reg: reg, send: notify.Send}
+	defer m.session.Close()
 	run := func(ctx context.Context) error { return m.run(ctx, out) }
 	if c.port != 0 {
 		return j.serveDashboard(ctx, c.port, run)
@@ -182,11 +242,10 @@ func (reg *Registry) monitorCLI(ctx context.Context, args []string, out io.Write
 func (m *monitor) run(ctx context.Context, out io.Writer) error {
 	enc := json.NewEncoder(out)
 	for round := 0; ctx.Err() == nil; round++ {
-		samples, missing := m.collect(ctx, round)
-		if ctx.Err() != nil {
+		e, err := m.checkRound(ctx, round)
+		if ctx.Err() != nil && (err == nil || errors.Is(err, ctx.Err())) {
 			return nil
 		}
-		e, err := m.evaluate(ctx, time.Now().UTC(), samples, missing)
 		if err != nil {
 			return err
 		}
@@ -208,4 +267,20 @@ func (m *monitor) run(ctx context.Context, out io.Writer) error {
 		}
 	}
 	return nil
+}
+
+func (m *monitor) checkRound(ctx context.Context, round int) (incident, error) {
+	if m.cfg.stream.discover {
+		return m.discoveryRound(ctx, time.Now().UTC())
+	}
+	if !m.cfg.stream.follow {
+		samples, missing := m.collect(ctx, round)
+		return m.evaluate(ctx, time.Now().UTC(), samples, missing)
+	}
+	end := time.Now().UTC().Truncate(time.Minute)
+	if len(m.cfg.stream.routes) > 0 {
+		return m.routeRound(ctx, end)
+	}
+	samples, missing, stream := m.streamRound(ctx, end)
+	return m.evaluateRound(ctx, time.Now().UTC(), samples, missing, stream)
 }

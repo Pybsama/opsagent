@@ -57,35 +57,53 @@ func (m *monitor) rank(ctx context.Context, e *incident) {
 		return
 	}
 	e.AI, e.Alternative, e.Usage = nil, nil, nil
-	e.AIStatus, e.AIReason = "skipped", ""
-	provider, ok := m.cfg.rankProvider()
-	limit := m.cfg.outputLimit()
-	if !ok || !m.cfg.validRankConfig() {
-		e.AIReason = "invalid"
-		return
-	}
-	e.AIProvider, e.AIModel = provider.command, provider.model
+	e.AIStatus, e.AIReason, e.AIValidation = "skipped", "", ""
 	data, err := e.modelEvidence()
 	if err != nil {
 		e.AIReason = "evidence"
 		return
 	}
+	choice, ok := m.rankInput(ctx, e, data)
+	if !ok {
+		return
+	}
+	for i, c := range data.Candidates {
+		switch c.ID {
+		case choice.Primary:
+			e.AI = &e.Findings[i]
+		case choice.Alternative:
+			e.Alternative = &e.Findings[i]
+		}
+	}
+}
+
+// Both monitor paths share admission, deadlines, accounting and validation.
+// Callers map the validated references to local checks, never generated prose.
+func (m *monitor) rankInput(ctx context.Context, e *incident, data rcaInput) (rcaChoice, bool) {
+	e.AIValidation = ""
+	provider, ok := m.cfg.rankProvider()
+	limit := m.cfg.outputLimit()
+	if !m.cfg.ai || !ok || !m.cfg.validRankConfig() {
+		e.AIReason, e.AIValidation = "invalid", "config"
+		return rcaChoice{}, false
+	}
+	e.AIProvider, e.AIModel = provider.command, provider.model
 	body, err := rankBody(provider, data, limit, m.cfg.thinking)
 	if err != nil {
-		e.AIReason = "invalid"
-		return
+		e.AIReason, e.AIValidation = "invalid", "request"
+		return rcaChoice{}, false
 	}
 	key := os.Getenv(provider.keyEnv)
 	if !validRankKey(key) {
 		e.AIStatus, e.AIReason = "fallback", "auth"
-		return
+		return rcaChoice{}, false
 	}
 	if reason := m.budget.reserve(ctx, e.ID, m.cfg.budget, limit); reason != "" {
 		e.AIReason = reason
 		if reason == "budget" {
 			e.AIStatus = "budget"
 		}
-		return
+		return rcaChoice{}, false
 	}
 	rt := m.transport
 	if rt == nil {
@@ -110,26 +128,21 @@ func (m *monitor) rank(ctx context.Context, e *incident) {
 		default:
 			e.AIReason = cloudFailure(run.Status)
 		}
-		return
+		return rcaChoice{}, false
 	}
-	answer, err := rankAnswer(provider, raw, &run)
+	answer, reason := rankAnswer(provider, raw, &run)
 	e.Usage = run.Usage
-	if err != nil || run.Usage != nil && run.Usage.Completion > limit {
-		e.AIReason = "invalid"
-		return
+	if reason == "" && run.Usage != nil && run.Usage.Completion > limit {
+		reason = "output_limit"
 	}
-	choice, err := data.parseChoice(answer)
-	if err != nil {
-		e.AIReason = "invalid"
-		return
+	var choice rcaChoice
+	if reason == "" {
+		choice, reason = data.parseChoiceReason(answer)
 	}
-	for i, c := range data.Candidates {
-		switch c.ID {
-		case choice.Primary:
-			e.AI = &e.Findings[i]
-		case choice.Alternative:
-			e.Alternative = &e.Findings[i]
-		}
+	if reason != "" {
+		e.AIReason, e.AIValidation = "invalid", reason
+		return rcaChoice{}, false
 	}
 	e.AIStatus = "selected"
+	return choice, true
 }

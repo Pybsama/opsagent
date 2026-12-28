@@ -68,9 +68,17 @@
   --ai --ai-provider ollama-cloud --ai-thinking max --ai-budget 3 --once
 ```
 
-只发送[白名单](../internal/app/monitor_evidence.go)中的固定来源、数值、相对时间、缺失来源和候选说明。服务名、请求 ID、实例、队列、原始日志、精确时间和文件路径不进入模型输入。聚合指标也可能敏感。OpenAI 请求使用 `store: false`，数据留存仍取决于服务商政策。每次只请求一个固定 HTTPS 地址，不跟随重定向，开启思考时超时 60 秒，其余 15 秒，响应上限 64 KiB。不自动重试或切换提供方。
+常规监控只发送[白名单](../internal/app/monitor_evidence.go)中的固定来源、数值、相对时间、缺失来源和候选说明。服务名、请求 ID、实例、队列、原始日志、精确时间和文件路径不进入模型输入。聚合指标也可能敏感。OpenAI 请求使用 `store: false`，数据留存仍取决于服务商政策。每次只请求一个固定 HTTPS 地址，不跟随重定向，开启思考时超时 60 秒，其余 15 秒，响应上限 64 KiB。不自动重试或切换提供方。
 
 模型只返回主候选、支持证据、反证、历史引用和备选的标识。监控没有提供反证和历史记录时，这两项必须是空字符串。Go 检查字段、候选、引用和互斥关系，再从本地查回建议。未通过时保留规则结果。模型无法发送通知、修改服务器或执行命令。
+
+## 发现模式的 AI 复核（开发版）
+
+`--cri-discover` 和 `--victorialogs` 默认只做本地分析。启用复核须同时传入 `--discovery-rca --ai`，不能指定 `--vl-end` 或非零的 `--vl-backfill-days`。发现模式使用[独立的聚合字段白名单](../internal/app/discovery_ai.go)。上面的云端回放仅覆盖应用日志排序。
+
+通知处理后，每次符合条件的告警变化最多复核一个接口。查看顶层 `ai_status`、`ai_reason` 和 `ai_budget`，调用沿用相同的进程预算和超时。复核结果在 `discovery.routes[].rca.review`。超时、校验失败或预算耗尽时保留本地初诊。详见[接口筛选条件、外发字段与离线测试](discovery.md#ai-复核开发版)。
+
+当 `ai_reason=invalid` 时，查看同一记录中的 `ai_validation`，无需保存提供方的回答。参见[拒绝原因与离线质量汇总](review-quality.md)。
 
 ## 预算和用量怎么读
 
@@ -82,10 +90,12 @@
 
 ## English
 
-Monitoring is offline by default. `--live` allows collection only. Add `--ai --ai-provider deepseek`, `openai` or `ollama-cloud` after checking authorization, regional availability and cost. The table lists the only allowed endpoints and environment variables. Explicit `--ai-provider ollama-cloud` pins `deepseek-v4.1-flash:1214` and defaults to `--ai-thinking max`. Other settings are `off`, `low` and `high`. Legacy `--ai` alone keeps the unversioned Ollama Cloud model with thinking disabled. Missing credentials fail startup. The monitor never follows redirects, retries automatically or switches providers.
+Monitoring makes no model calls by default. `--live` allows collection only. Add `--ai --ai-provider deepseek`, `openai` or `ollama-cloud` after checking authorization, regional availability and cost. The table lists the only allowed endpoints and environment variables. Explicit `--ai-provider ollama-cloud` pins `deepseek-v4.1-flash:1214` and defaults to `--ai-thinking max`. Other settings are `off`, `low` and `high`. Legacy `--ai` alone keeps the unversioned Ollama Cloud model with thinking disabled. Missing credentials fail startup. The monitor never follows redirects, retries automatically or switches providers.
 
 The synthetic zsh script above uses three sets of counts for connection pool timeouts, upstream errors and consumer failures. `--offline` runs all three without a model. An explicit provider name prompts silently for its own API key and makes at most one potentially billable request. `--suite` makes up to three, one per process. Press Enter to cancel. The first suite used 918 tokens and left consumer failures out of the top two for the third scenario. Replaying with 1214 and max used 2361 tokens and prioritized consumer failures in that scenario. Multiple settings changed at once. Format validation cannot establish cause. Check `ai_status` and `ai_reason` even on a zero exit code.
 
 Only approved numeric aggregates, relative timing, missing source names and fixed candidates leave the process. The model ranks candidates. Go validates the references and uses local findings only. Unchanged alerts, healthy rounds, missing-only events and recoveries do not trigger ranking. Calls time out after 60 seconds with thinking enabled or 15 seconds otherwise. Invalid answers, errors and exhausted budgets leave rule findings available.
+
+For [discovery review](discovery.md#optional-ai-review-development-version), `--cri-discover` and `--victorialogs` require `--discovery-rca` when using `--ai`. Omit `--vl-end` and any nonzero `--vl-backfill-days`. The same timeouts and process budget apply to at most one route per eligible alert change after notification handling. Check top-level `ai_status`, `ai_reason` and `ai_budget`, then `discovery.routes[].rca.review`. The cloud runs above cover application log ranking only.
 
 `--ai-budget` limits attempts per monitor process (default 3, range 1–100). Restarts, separate invocations and replicas each have independent limits. `--ai-max-output-tokens` caps generation per request (default 4096, range 64–4096 for thinking, otherwise 256, range 64–1024). An admitted attempt consumes a slot even if it fails. `usage` describes the current call when known. `ai_budget` sums verified counts and tracks unknown usage and outstanding calls separately. Unknown usage may still be billed. Local limits do not cap input costs or the provider invoice.

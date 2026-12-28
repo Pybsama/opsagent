@@ -15,7 +15,7 @@
 
 <p align="center">
   <a href="https://github.com/sky-bai/opsagent/actions/workflows/ci.yml"><img src="https://github.com/sky-bai/opsagent/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
-  <a href="https://github.com/sky-bai/opsagent/releases/tag/v0.4.0"><img src="https://img.shields.io/badge/release-v0.4.0-17615b" alt="Release v0.4.0"></a>
+  <a href="https://github.com/sky-bai/opsagent/releases/tag/v0.8.0"><img src="https://img.shields.io/badge/release-v0.8.0-17615b" alt="Release v0.8.0"></a>
   <a href="go.mod"><img src="https://img.shields.io/badge/Go-1.22%2B-116785" alt="Go 1.22 or later"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-475569" alt="Apache 2.0"></a>
 </p>
@@ -31,20 +31,30 @@ Order API P95 jumps **from 120 ms to 3,200 ms** while CPU sits at 32%. Where wou
 With Go 1.22 or later, run this from any directory. Go downloads the release and its dependencies from the module source. Diagnosis runs locally with a built-in snapshot and offline rules.
 
 ```sh
-go run github.com/sky-bai/opsagent/cmd/opsagent@v0.4.0 -case slow
+go run github.com/sky-bai/opsagent/cmd/opsagent@v0.8.0 -case slow
 ```
 
-Alternatively, [download v0.4.0](https://github.com/sky-bai/opsagent/releases/tag/v0.4.0), [verify and unpack the archive](RELEASING.md), then run `./opsagent -case slow`. See the [guide for that release](https://github.com/sky-bai/opsagent/blob/v0.4.0/docs/guide.en.md).
+Alternatively, [download v0.8.0](https://github.com/sky-bai/opsagent/releases/tag/v0.8.0), [verify and unpack the archive](RELEASING.md), then run `./opsagent -case slow`. See the [guide for that release](https://github.com/sky-bai/opsagent/blob/v0.8.0/docs/guide.en.md).
 
-**Combine local evidence.** Use the [v0.4.0 incident walkthrough](examples/incident#english) to compare Nginx windows, project logs to a small field set and correlate application events with Linux and database snapshots. The native archives include the fixtures.
+**New in v0.8.0** · [Automatic route discovery and historical baselines](docs/discovery.md#english) for CRI files or VictoriaLogs, with P95 and HTTP 5xx alerts.
+
+**Multi-route monitoring** · [Monitor 2–8 CRI routes in one pass](docs/cri-follow.md#multi-route-monitoring) with independent alerts and recovery.
+
+**CRI monitoring** · [Monitor a growing CRI log](docs/cri-follow.md#english) with rolling P95, slow request and 5xx rates, and persistent gap warnings.
+
+**Nginx monitoring** · [Rank slow routes and plot latency over time](docs/monitor.md#english). Use `--api-p95-ms` for persistent latency. [Start a fresh Nginx history file when upgrading](RELEASING.md).
+
+**Combine local evidence.** Use the [v0.8.0 incident walkthrough](examples/incident#english) to compare Nginx windows, project logs to a small field set and correlate application events with Linux and database snapshots. The native archives include the fixtures.
 
 **Case 001.** [Why did the API wait another 650 ms after the print result became readable?](examples/incidents/device-command-polling#english) Replay a fictional request from a source checkout and compare its spans with the job timeline.
 
-[Choose DeepSeek, OpenAI or Ollama Cloud for alert ranking and inspect usage](docs/monitor-ai.md#english) in a source build. Model calls are disabled by default.
+[Choose DeepSeek, OpenAI or Ollama Cloud for alert ranking and inspect usage](docs/monitor-ai.md#english). Model calls are disabled by default. Run the optional example scripts from a source checkout.
 
-[Read a CRI export or resume a local log after restart](examples/cri#english) with a source build. The checkpoint reader runs on Linux and macOS without cluster access.
+[Read a CRI export or resume a local log after restart](examples/cri#english). The checkpoint reader runs on Linux and macOS without cluster access. Build `tail` from source to see remaining bytes, catch-up status and matched event ages in each batch.
 
-**From source.** [Replay business failures under HTTP 200](examples/outcomes#english) · [Review CPU time, peak RSS and elapsed time](docs/resources.md).
+[Numbered archive recovery](examples/cri#numbered-archive-recovery) · [Paired Linux tests](docs/resources/rotation-recovery.md#english-summary)
+
+**Business outcomes.** [Replay business failures under HTTP 200](examples/outcomes#english) · [Review CPU time, peak RSS and elapsed time](docs/resources.md). The native archives include the outcome fixtures. The measurement scripts require a source checkout.
 
 **Incident monitor.** [Follow an alert through recovery](docs/monitor.md#english) or [replay short samples](examples/sources#english). From an unpacked native archive, run the command below and open the [loopback dashboard](http://127.0.0.1:8787/). The demo needs no credentials.
 
@@ -64,7 +74,7 @@ Change the `-case` value above. Append `-json` to inspect the ordered `evidence`
 
 ### From source
 
-[v0.4.0](CHANGELOG.md#v040) includes `drill`, `replan` and `team` in the CLI. Build the [standalone MCP example](examples/mcp-stdio) separately with Go 1.25+. Compare two plans on the same fictional incident.
+[v0.8.0](CHANGELOG.md#v080) includes `drill`, `replan` and `team` in the CLI. Build the [standalone MCP example](examples/mcp-stdio) separately with Go 1.25+. Compare two plans on the same fictional incident.
 
 ```sh
 git clone https://github.com/sky-bai/opsagent.git
@@ -113,7 +123,7 @@ In `missing`, OpsAgent tried to read `logs`, `db` and `sql` but found no data. A
 
 ## Go SDK preview
 
-In an external module, run `go get github.com/sky-bai/opsagent/pkg/sdk@v0.4.0`. Pass the original JSON bytes to `sdk.New().DiagnoseJSON(ctx, raw)`. Check the error before reading `report.Missing` and `report.Findings`. [Complete example](examples/sdk-client/main.go) · [Custom sources](docs/guide.en.md#custom-metric-sources)
+In an external module, run `go get github.com/sky-bai/opsagent/pkg/sdk@v0.8.0`. Pass the original JSON bytes to `sdk.New().DiagnoseJSON(ctx, raw)`. Check the error before reading `report.Missing` and `report.Findings`. [Complete example](examples/sdk-client/main.go) · [Custom sources](docs/guide.en.md#custom-metric-sources)
 
 | Question | Runnable examples |
 | --- | --- |

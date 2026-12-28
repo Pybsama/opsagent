@@ -13,14 +13,25 @@ import (
 
 const historyLimit = 100
 
-var errJournal = errors.New("请使用独立、私有且未被占用的监控历史库，检查文件权限、版本、服务、数据源、业务映射与延迟阈值")
+// Up to 64 evidence rows plus 512 unresolved route IDs.
+const maxDiscoveryBytes = 128 << 10
+
+func incidentBytes(e *incident) int {
+	if e.Discovery != nil {
+		return maxDiscoveryBytes
+	}
+	return maxSnapshotBytes
+}
+
+var errJournal = errors.New("请使用独立、私有且未被占用的监控历史库，检查文件权限、版本、服务、数据源、路由、窗口、业务映射与延迟阈值")
 
 // One writer owns the monitor. Readers obtain a consistent snapshot; once
 // published, incidents and their nested evidence are never mutated.
 type incidentView struct {
-	Demo      bool       `json:"demo"`
-	Latest    *incident  `json:"latest,omitempty"`
-	Incidents []incident `json:"incidents"`
+	CRITrend  []streamMinutePoint `json:"cri_trend,omitempty"`
+	Demo      bool                `json:"demo"`
+	Latest    *incident           `json:"latest,omitempty"`
+	Incidents []incident          `json:"incidents"`
 }
 
 type journal struct {
@@ -73,12 +84,14 @@ func openJournal(path, scope string, demo, readOnly bool) (*journal, error) {
 					continue
 				}
 				var e incident
-				if len(key) != 8 || len(val) > maxSnapshotBytes || len(j.view.Incidents) >= historyLimit || json.Unmarshal(val, &e) != nil || e.ID == "" || e.At.IsZero() || !servicePattern.MatchString(e.Service) {
+				if len(key) != 8 || len(val) > maxDiscoveryBytes || len(j.view.Incidents) >= historyLimit || json.Unmarshal(val, &e) != nil || len(val) > incidentBytes(&e) || e.ID == "" || e.At.IsZero() || !servicePattern.MatchString(e.Service) {
 					return errJournal
 				}
 				j.view.Incidents = append(j.view.Incidents, e)
 			}
-			return nil
+			trend, err := loadStreamTrend(tx)
+			j.view.CRITrend = trend
+			return err
 		})
 	}
 	if err != nil {
@@ -101,32 +114,52 @@ func (j *journal) snapshot() incidentView {
 }
 
 func (j *journal) record(e incident) error {
+	return j.recordWithTrend(e, nil)
+}
+
+func (j *journal) recordWithTrend(e incident, updates []streamMinutePoint) error {
 	v := j.snapshot()
+	trend, changed, err := mergeStreamTrend(v.CRITrend, updates)
+	if err != nil {
+		return err
+	}
+	v.CRITrend = trend
 	v.Latest = &e
-	if e.Changed {
-		if j.db != nil {
-			raw, err := json.Marshal(e)
-			if err != nil || len(raw) > maxSnapshotBytes {
-				return errJournal
-			}
-			err = j.db.Update(func(tx *bolt.Tx) error {
-				b := tx.Bucket([]byte("opsagent.monitor.v1"))
-				n, err := b.NextSequence()
-				if err != nil {
+	if j.db != nil && (e.Changed || changed) {
+		err = j.db.Update(func(tx *bolt.Tx) error {
+			if changed {
+				if err := saveStreamTrend(tx, trend); err != nil {
 					return err
 				}
-				key := func(i uint64) []byte { return binary.BigEndian.AppendUint64(nil, i) }
-				if n > historyLimit {
-					if err := b.Delete(key(n - historyLimit)); err != nil {
-						return err
-					}
-				}
-				return b.Put(key(n), raw)
-			})
-			if err != nil {
+			}
+			if !e.Changed {
+				return nil
+			}
+			raw, err := json.Marshal(e)
+			if err != nil || len(raw) > incidentBytes(&e) {
 				return errJournal
 			}
+			b := tx.Bucket([]byte("opsagent.monitor.v1"))
+			if b == nil {
+				return errJournal
+			}
+			n, err := b.NextSequence()
+			if err != nil {
+				return err
+			}
+			key := func(i uint64) []byte { return binary.BigEndian.AppendUint64(nil, i) }
+			if n > historyLimit {
+				if err := b.Delete(key(n - historyLimit)); err != nil {
+					return err
+				}
+			}
+			return b.Put(key(n), raw)
+		})
+		if err != nil {
+			return errJournal
 		}
+	}
+	if e.Changed {
 		v.Incidents = append([]incident{e}, v.Incidents...)
 		if len(v.Incidents) > historyLimit {
 			v.Incidents = v.Incidents[:historyLimit]
