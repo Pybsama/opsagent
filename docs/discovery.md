@@ -22,7 +22,7 @@ python3 scripts/check-discovery.py "$work/opsagent"
 
 ### 本地 CRI 文件
 
-Linux 和 macOS 支持。保留原有增量游标、轮转顺序与单轮追平上限，所有接口共享一次读取。默认每轮结束后等 5 秒。与固定路由、`--outcome-map` 和 AI 参数互斥。使用下方的 `--discovery-policy` 配置发现模式的业务码。
+Linux 和 macOS 支持。保留原有增量游标、轮转顺序与单轮追平上限，所有接口共享一次读取。默认每轮结束后等 5 秒。与固定路由和 `--outcome-map` 互斥。使用下方的 `--discovery-policy` 配置发现模式的业务码。
 
 ```bash
 ./opsagent monitor --live --service orders-api \
@@ -69,13 +69,13 @@ Linux 和 macOS 支持。保留原有增量游标、轮转顺序与单轮追平�
 - 省略 `business_result` 即关闭业务检查。成功码为 1 至 64 个互不重复的 32 位有符号整数。只支持单层字段名或一层父对象加子字段，父对象也可以是 JSON 字符串。若同一服务各接口业务码语义不同，请分开监控，不能用同一规则推断所有接口。
 - `--vl-unpack-json` 让日志平台先展开 `_msg` 的请求字段，按需再展开业务码。查询仅返回时间、方法、路径、状态、耗时与指定结果码。原始报文、业务码值均不写入历史库。业务码缺失或格式不符按未知处理，不视作成功。HTTP 200 业务失败单列 `business_failed_200`，不要与 HTTP 错误简单相加。
 - `discovery.query_stats` 是单轮客户端统计，记录发起查询次数、缓存窗口数、已读行数、响应体字节数、查询总耗时（毫秒，含网络与解码）和失败次数。失败前读到的行仍计入开销，但不写入统计窗口。未读取的错误响应体不计入。不能由此推断服务端扫描量或 CPU、内存开销。
-- 固定回放示例为 `--once --vl-end 2026-05-04T12:05:00Z --window 30m`。要求过去的 RFC3339 整分钟，回放区间为 11:35 至 12:05 UTC，不能加 `--notify` 或 `--vl-delay`。此模式使用独立历史库，重复执行会读缓存。普通持续监控仍按 UTC 对齐。
+- 固定回放示例为 `--once --vl-end 2026-05-04T12:05:00Z --window 30m`。要求过去的 RFC3339 整分钟，回放区间为 11:35 至 12:05 UTC，不能加 `--notify`、`--vl-delay` 或 `--ai`。此模式使用独立历史库，重复执行会读缓存。普通持续监控仍按 UTC 对齐。
 - 默认策略下，请求数 1–4 时遇到单次极慢（至少 5,000 ms）或业务失败率达标只进入 `watch`。5–19 次时，慢请求（至少 1,000 ms）至少 2 次且占比至少 20% 触发 `slow_fraction`。已确认业务失败至少 2 次且达到业务比例也会告警，只有 1 次达标时仅观察。达到 `min_requests` 后使用常规 P95、5xx 和业务比例规则。所有层级都会记录极慢请求，即使 P95 正常。仅观察不触发新通知。
 - 业务告警按已确认失败数除以全部请求计算，默认阈值 1%。控制台另外展示已知业务码中的失败率。调整 `min_requests` 会移动常规规则的起点。置信度仅表示样本规模，低于 5 为低、5–19 为中、20 及以上为高，和自定义告警门槛独立，不代表故障概率。
 
 ## 接口初诊（开发版）
 
-从当前源码构建后，在上面的 CRI 或 VictoriaLogs 命令中加 `--discovery-rca`，同时把 `--history` 换成一个尚不存在的私有文件。v0.8.0 不含这个开关。默认关闭，开关状态绑定历史库。只用本轮已读取的请求，不额外查询日志平台，不传给模型。模板展示仍由 `--cri-show-templates` 单独控制。
+从当前源码构建后，在上面的 CRI 或 VictoriaLogs 命令中加 `--discovery-rca`，同时把 `--history` 换成一个尚不存在的私有文件。v0.8.0 不含这个开关。默认关闭，开关状态绑定历史库。单独开启初诊只用本轮已读取的请求，不额外查询日志平台，不调用模型。模板展示仍由 `--cri-show-templates` 单独控制。
 
 例如，用已授权的本地 CRI 文件执行一次检查。把日志路径和事件名称替换为上面配置好的值。
 
@@ -133,6 +133,20 @@ work=$(mktemp -d)
 
 离线复现可执行 `go test -count=1 -run 'Test(Dependency|RequestDependency|ReadDependency)' ./internal/app ./pkg/victorialogs`，使用本机回环和虚构事件。
 
+### AI 复核（开发版）
+
+发现模式默认不调用模型。确认有权外发汇总数据并了解[提供方和费用限制](monitor-ai.md)后，可在上面的 CRI 或 VictoriaLogs 初诊命令中加 `--ai --ai-provider ollama-cloud --ai-budget 1`。必须保留 `--discovery-rca`。固定回放（`--vl-end`）和非零的 `--vl-backfill-days` 不能与 `--ai` 同用。
+
+- **何时调用**　窗口须为 `ready` 且有活动告警。告警集合发生变化或上次告警仍待发送时，需先通过通知冷却检查。处理完通知后，按报告顺序选第一个符合条件的新增告警接口（冷却结束补发时根据当前告警重新选择），最多调用一次模型。单纯排名变化、观察和恢复均不触发。
+- **哪些接口符合条件**　请求数至少为 `max(5, min_requests)`，其中 `min_requests` 取该接口的生效策略。还须有初诊样本，且证据至少支持两个不同的排查方向。可选方向包括延迟、HTTP 5xx、业务失败、关联的应用错误和依赖耗时。MySQL、Redis、RabbitMQ 的慢操作或 MySQL 的长时间等待必须与请求关联，单凭同窗指标不能选中该依赖。
+- **如何读复核结果**　模型只收到白名单内的计数、耗时汇总和固定词表，不含标识、模板、时间戳、用户文本或原始样本。通过本地校验后，查看 `discovery.routes[].rca.review` 中的首选 `primary`、备选 `alternative`、证据引用 `evidence` 和本地映射的 `next_check`。首选依赖的请求与窗口证据冲突时必须引用反证 `counter`。复核不改变告警或通知，`root_cause` 仍为 `unknown`。
+
+在仓库根目录运行以下离线测试。测试使用虚构数据和模拟模型响应。
+
+```sh
+go test -count=1 -run '^TestDiscoveryAI' ./internal/app
+```
+
 ## 如何读结果
 
 | 检查项 | 约定 |
@@ -148,7 +162,7 @@ work=$(mktemp -d)
 
 `--once` 输出一行 JSON。`discovery.state` 为 `empty`、`partial`、`catching_up`、`history_gap`、`capacity` 或 `unavailable` 时，不解除已有告警。检查 `missing`、数据源、采集延迟与日志轮转。历史缺口需要保留归档、核对完整性并启用新的历史库。服务层 `ok` 表示未触发告警，仍要看各接口是否处于学习期或低流量。控制台在本机 `http://127.0.0.1:8787` 展示最新检查和事件变更。
 
-默认用 `r-` 加方法、空格和规范化路径的 SHA-256 前 16 个十六进制字符标识路由。ID 可被猜测。仅在确认全部路径字段均可展示时才加 `--cri-show-templates`，这会在控制台、标准输出和历史库中保留不超过 80 字节的规范化模板。不得把该开关当作通用脱敏器。发现模式不调用模型，也不推断故障根因。
+默认用 `r-` 加方法、空格和规范化路径的 SHA-256 前 16 个十六进制字符标识路由。ID 可被猜测。仅在确认全部路径字段均可展示时才加 `--cri-show-templates`，这会在控制台、标准输出和历史库中保留不超过 80 字节的规范化模板。不得把该开关当作通用脱敏器。
 
 ## English
 
@@ -156,14 +170,13 @@ From an unpacked v0.8.0 native archive, run `python3 scripts/check-discovery.py 
 
 Each successful remote window is cached once, even when empty. Allow for ingestion delay before closing a window (default 1 minute). Late arrivals are not automatically replayed. Explicit `--once --vl-backfill-days 3` requests up to three prior daily slots in addition to the latest closed slot. Each GET is limited to 10 seconds, 50,000 rows and 8 MiB. Server-side omissions cannot always be detected.
 
-The default 5-minute UTC windows require 20 requests per route. Compare against the median of at least three qualifying P95s in the last seven daily slots, falling back to the preceding seven windows. A relative alert requires both 2× and +100 ms. An optional absolute threshold or 1% HTTP 5xx can trigger during learning. Missing or sparse traffic cannot clear an open alert. Reports show up to 64 rows out of 512 routes per window, alerts first. Hash IDs are guessable. Enable `--cri-show-templates` only for reviewed, non-sensitive paths. This analysis uses no model.
-
+The default 5-minute UTC windows require 20 requests per route. Compare against the median of at least three qualifying P95s in the last seven daily slots, falling back to the preceding seven windows. A relative alert requires both 2× and +100 ms. An optional absolute threshold or 1% HTTP 5xx can trigger during learning. Missing or sparse traffic cannot clear an open alert. Reports show up to 64 rows out of 512 routes per window, alerts first. Hash IDs are guessable. Enable `--cri-show-templates` only for reviewed, non-sensitive paths. Discovery makes no model calls by default.
 
 ### Local triage (development version)
 
 Build from source and add `--discovery-rca` to either discovery command with a new private history file. This opt-in stores up to three distinct projections per route and window, selected by maximum latency overall, among 5xx responses and among confirmed business failures. Each projection holds only duration, HTTP status and business classification. Sampling adds no queries. Keep template display disabled for sensitive paths.
 
-Up to eight current alerts or watches receive `rca` in priority order. `discovery.rca_omitted` counts active rows without a diagnosis, including those beyond the visible list. Look at `reasons` for alert triggers. Each finding explains a measurement and suggests a read-only check. Its optional zero-based `sample_index` points into that route's `rca.samples`. Counts and P95 come from the full window. Without linked traces or dependency evidence, `root_cause` stays `unknown`. Notification content is unchanged.
+Up to eight current alerts or watches receive `rca` in priority order. `discovery.rca_omitted` counts active rows without a diagnosis, including those beyond the visible list. Look at `reasons` for alert triggers. Each finding explains a measurement and suggests a read-only check. Its optional zero-based `sample_index` points into that route's `rca.samples`. Counts and P95 come from the full window. `root_cause` stays `unknown`. Notification content is unchanged.
 
 ### Application event correlation (development version)
 
@@ -180,6 +193,14 @@ Add `--vl-dependencies` to the VictoriaLogs correlation command and use a fresh 
 Use top-level `dependency` and `duration_ms` with operation completion timestamps. Supported groups are MySQL (`mysql`, `sql`, `db`, optional `wait_ms`), Redis (`redis`, `cache`, optional `memory_pct`) and RabbitMQ (`rabbitmq`, `mq`, paired `previous_lag` and `lag`). A duration or wait of at least 1,000 ms, memory at or above 90%, or positive backlog growth signals elevated evidence. A missing measurement stays unknown.
 
 Compare `discovery.dependency_window` with per-sample `rca.application_events[i].dependencies`. Resource readings stay window-scoped. A unique key and full containment within the actual request interval are required for timing attribution. `covered_ms` measures the union of operation intervals. A wait alone does not establish its placement. `disagreement` preserves conflicting signals. The root cause stays unconfirmed, and alerts and notifications are unchanged.
+
+### Optional AI review (development version)
+
+After checking [provider access and costs](monitor-ai.md#english), add `--ai` to either discovery command with `--discovery-rca`. Fixed replay (`--vl-end`) and nonzero `--vl-backfill-days` are incompatible with AI.
+
+A `ready` window must have active alerts and a changed or pending alert set that passes notification cooldown. After handling notifications, the monitor reviews at most the first eligible newly opened alert in report order. A deferred notification uses the current active alerts when cooldown expires. It needs at least `max(5, min_requests)` requests under the effective route policy, triage samples and at least two distinct leads. These can include latency, HTTP 5xx, business failures, matched application errors, slow matched MySQL, Redis or RabbitMQ operations and slow MySQL waits. Window evidence alone cannot support a dependency lead.
+
+Only approved counts, timing aggregates and fixed terms reach the model. Identifiers, templates, timestamps, user text and raw samples stay out. Validated `discovery.routes[].rca.review` includes `primary`, `alternative`, `evidence` and a locally mapped `next_check`. Conflicting request and window signals for the primary dependency require a `counter` reference. Alerts and notifications stay unchanged and `root_cause` remains `unknown`. Run `go test -count=1 -run '^TestDiscoveryAI' ./internal/app` offline with synthetic data and mock responses.
 
 ### Sparse traffic and nested logs
 
