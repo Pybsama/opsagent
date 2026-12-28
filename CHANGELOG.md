@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- [多接口半行防抖](docs/cri-follow.md#多接口遇到未写完的末行)：一轮半行保留采集状态，连续两轮才记录共享提醒。补齐后按上一次有效证据判断各接口。Multi-route CRI monitoring now confirms an unfinished line on the second poll and reports it once for the shared log, preserving route alerts and cooldowns.
+
 ## v0.7.0
 
 **一份日志，分别监控多个接口 · One CRI stream, independent route alerts**

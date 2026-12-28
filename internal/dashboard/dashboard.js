@@ -340,8 +340,20 @@ function routeHint(routes, term, status) {
   return routeName(focus) + " · " + label(states, focus.status) + (others ? " · 另有 " + others + " 个接口变化" : "");
 }
 
+function tailHint(record) {
+  if (record.cri_tail_event === "partial") return "共享日志末行连续两轮未写完";
+  if (record.cri_tail_event === "complete") return "共享日志末行已补齐";
+  return "";
+}
+
 function routePanels(record, routes, heading, previous) {
   const group = node("div", null, "cri-routes");
+  const tail = tailHint(record);
+  if (tail) {
+    const partial = record.cri_tail_event === "partial";
+    group.append(node("p", tail + (partial ? "。各接口暂缺完整证据。" : "。请分别查看各接口的状态。"),
+      partial ? "missing" : "muted"));
+  }
   const focus = previous ? focusRoute(routes) : focusRoute(routes, query.value?.trim().toLowerCase(), statusFilter.value);
   const compact = previous && globalThis.matchMedia?.("(max-width: 680px)").matches;
   const prior = new Map();
@@ -516,7 +528,8 @@ function showDetail(record) {
   summary.append(
     node("span", sourceNames(record.sources) || "未记录来源"),
     node("span", "AI 排序　" + label(aiStates, record.ai_status)),
-    node("span", "通知　" + label(notifyStates, record.notify_status), record.notify_status === "failed" ? "alert" : "")
+    node("span", (tailHint(record) ? "本轮通知汇总　" : "通知　") + label(notifyStates, record.notify_status),
+      record.notify_status === "failed" ? "alert" : "")
   );
   detail.append(title, meta, summary);
   if (record.pending) detail.append(node("p", "事件发生时仍在冷却期，已暂缓处理。", "missing"));
@@ -576,9 +589,16 @@ function render() {
     meta.append(node("time", at.slice(11, 19)), node("span", sourceNames(row.sources)));
     button.append(line, meta);
     const routes = routesOf(row);
-    const hint = routes.length ? routeHint(routes, term, statusFilter.value) :
-      row.signals?.[0] || (row.missing?.length && "缺少 " + sourceNames(row.missing));
-    if (hint) button.append(node("span", hint, "hint"));
+    const tail = tailHint(row);
+    if (tail) button.append(node("span", tail, "hint"));
+    // A shared event can coincide with a real route change. Keep both visible.
+    const candidates = tail ? routes.filter(r => r.changed) : routes;
+    if (candidates.length) {
+      button.append(node("span", routeHint(candidates, term, statusFilter.value), "hint"));
+    } else if (!tail) {
+      const hint = row.signals?.[0] || (row.missing?.length && "缺少 " + sourceNames(row.missing));
+      if (hint) button.append(node("span", hint, "hint"));
+    }
     if (row === current) button.setAttribute("aria-current", "true");
     button.addEventListener("click", () => {
       events.querySelector('[aria-current="true"]')?.removeAttribute("aria-current");
