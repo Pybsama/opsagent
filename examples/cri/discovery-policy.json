@@ -1,0 +1,22 @@
+{
+  "business_result": {
+    "field": "response.code",
+    "success_codes": [0]
+  },
+  "defaults": {
+    "min_requests": 20,
+    "slow_ms": 1000,
+    "slow_percent": 20,
+    "extreme_ms": 5000,
+    "business_percent": 1
+  },
+  "routes": [
+    {
+      "method": "POST",
+      "route": "/checkout/:id",
+      "min_requests": 10,
+      "api_p95_ms": 1500,
+      "extreme_ms": 4000
+    }
+  ]
+}

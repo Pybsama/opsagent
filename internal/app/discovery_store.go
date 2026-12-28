@@ -22,10 +22,11 @@ const (
 // Each closed or in-progress slot has its own value. Retaining exact bins lets
 // us merge late records across restarts without ever averaging percentiles.
 type discoveryHistogram struct {
-	Method           string
-	Template         string `json:",omitempty"`
-	Counts           map[int]int
-	Requests, Errors int
+	Method                     string
+	Template                   string `json:",omitempty"`
+	Counts                     map[int]int
+	Requests, Errors           int
+	Known, Failures, Failed200 int
 }
 
 type discoverySlot struct {
@@ -75,6 +76,7 @@ func (h *discoveryHistogram) sample() discoverySample {
 }
 
 type discoveryStore struct {
+	rules discoveryRules
 	db    *bolt.DB
 	end   time.Time
 	width time.Duration
@@ -93,7 +95,9 @@ func (s *discoveryStore) visit(r outcomes.CRIRequestSample) error {
 	if !r.At.Before(s.end.Add(s.width)) {
 		return errJournal
 	}
-	k := r.At.UTC().Truncate(s.width).Unix()
+	// An explicit replay may end between the regular UTC boundaries.
+	anchor := s.earliest()
+	k := anchor.Add(r.At.Sub(anchor).Truncate(s.width)).Unix()
 	if s.delta == nil {
 		s.delta = make(map[int64]*discoverySlot)
 	}
@@ -108,7 +112,18 @@ func (s *discoveryStore) visit(r outcomes.CRIRequestSample) error {
 	if r.Status >= 500 {
 		failures = 1
 	}
-	s.delta[k].add(r.ID, r.Method, template, r.DurationMS, 1, failures)
+	slot := s.delta[k]
+	slot.add(r.ID, r.Method, template, r.DurationMS, 1, failures)
+	if r.BusinessKnown && !slot.Capacity {
+		h := slot.Routes[r.ID]
+		h.Known++
+		if r.BusinessFailed {
+			h.Failures++
+			if r.Status == 200 {
+				h.Failed200++
+			}
+		}
+	}
 	return nil
 }
 
@@ -182,6 +197,12 @@ func (s *discoveryStore) save(previous, next []byte) error {
 					for ms, n := range h.Counts {
 						old.add(id, h.Method, h.Template, ms, n, failures)
 						failures = 0
+					}
+					if !old.Capacity {
+						total := old.Routes[id]
+						total.Known += h.Known
+						total.Failures += h.Failures
+						total.Failed200 += h.Failed200
 					}
 				}
 				delta = old

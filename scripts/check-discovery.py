@@ -25,7 +25,8 @@ def write_log(log, end):
             for i in range(count):
                 path = f"/{route}/{73000000 + i}?private=fixture-secret-{i}"
                 record = dict(message="request.done", method="POST", path=path,
-                              duration=duration, status=status)
+                              duration=duration, status=status,
+                              response=json.dumps({"code": 42 if route == "pay" else 0}))
                 print(at.isoformat(), "stdout F", json.dumps(record), file=out)
 
         for days, ms in [(3, 100), (2, 150), (1, 120)]:
@@ -34,7 +35,10 @@ def write_log(log, end):
             batch(stamp - timedelta(minutes=minutes), "catalog", 20, 90)
         batch(stamp, "catalog", 40, 90)
         batch(stamp, "orders", 20, 360)
-        batch(stamp, "returns", 19, 2500, 503)
+        batch(stamp, "returns", 4, 2500, 503)
+        batch(stamp, "review", 19, 2500, 503)
+        batch(stamp, "pay", 3, 300)
+        batch(stamp, "lookup", 1, 6000)
 
 
 def verify(report, changed):
@@ -44,20 +48,29 @@ def verify(report, changed):
     require(discovery["state"] == "ready" and discovery["source"] == "cri",
             "expected ready CRI discovery")
     rows = discovery["routes"]
-    require(len(rows) == 3 and len({r["id"] for r in rows}) == 3,
-            "expected three distinct routes after folding IDs and queries")
-    alert = rows[0]
+    require(len(rows) == 6 and len({r["id"] for r in rows}) == 6,
+            "expected six distinct routes after folding IDs and queries")
+    medium, alert, business, watch = rows[:4]
+    require(discovery["alert_count"] == 3 and discovery["watch_count"] == 1,
+            "expected separate alerts and watch list")
+    require(medium["confidence"] == "medium" and medium["slow_requests"] == 19
+            and medium["reasons"] == ["slow_fraction"], "expected sparse slow traffic")
+    require(watch["status"] == "watch" and watch["max_ms"] == 6000
+            and watch["reasons"] == ["extreme_latency"], "expected one extreme request")
+    require(business["business_known"] == business["business_failed_200"] == 3
+            and business["policy"]["custom"] and business["reasons"] == ["business_failure"],
+            "expected HTTP 200 business failures")
     require(alert["id"] == "r-08915d47ee882c5a" and alert["method"] == "POST" and
             alert["requests"] == 20 and alert["p95_ms"] == 360 and
             alert["baseline_source"] == "same_time" and alert["baseline_windows"] == 3 and
             alert["baseline_ms"] == 120 and alert["ratio"] == 3 and
             alert["status"] == "alert" and alert["reasons"] == ["relative_p95"],
-            f"expected POST /orders/:id first with a 3x slowdown, got {alert}")
-    low, normal = sorted(rows[1:], key=lambda r: r["requests"])
+            f"expected POST /orders/:id with a 3x slowdown, got {alert}")
+    low, normal = sorted(rows[4:], key=lambda r: r["requests"])
     require(normal["requests"] == 40 and normal["status"] == "ok" and
             normal["baseline_source"] == "recent" and normal["baseline_windows"] == 3 and
             normal["baseline_ms"] == 90, f"unexpected recent baseline: {normal}")
-    require(low["requests"] == low["errors_5xx"] == 19 and
+    require(low["requests"] == low["errors_5xx"] == 4 and
             low["status"] == "low_volume" and low["reasons"] == [],
             f"expected low-volume suppression, got {low}")
 
@@ -70,7 +83,10 @@ def exercise(binary):
             log, db = root / "requests.log", root / "monitor.db"
             end = closed_window_end()
             write_log(log, end)
-            cmd = [binary, "monitor", "--live", "--once", "--service", "orders-api",
+            policy = root / "policy.json"
+            policy.write_text(json.dumps({"business_result": {"field": "response.code", "success_codes": [0]},
+                                          "routes": [{"method": "POST", "route": "/pay/:id", "min_requests": 3}]}))
+            cmd = [binary, "monitor", "--discovery-policy", policy, "--live", "--once", "--service", "orders-api",
                    "--cri-follow", "--cri-file", log, "--archive-prefix", "rotated-",
                    "--history", db, "--cri-discover", "--window", "5m",
                    "--cri-request-message", "request.done"]
@@ -81,7 +97,7 @@ def exercise(binary):
                     break
                 require(result.returncode == 0, f"monitor failed: {result.stderr!r}")
                 for data in (result.stdout, result.stderr, db.read_bytes()):
-                    for marker in (b"/orders/", b"/catalog/", b"/returns/", b"fixture-secret"):
+                    for marker in (b"/orders/", b"/catalog/", b"/returns/", b"/pay/", b"/review/", b"/lookup/", b"fixture-secret"):
                         require(marker not in data, "private path or query leaked")
                 verify(json.loads(result.stdout), changed)
             else:

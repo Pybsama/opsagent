@@ -115,7 +115,7 @@ func TestReadInvalid(t *testing.T) {
 		err := (Config{Service: "orders"}).scan(context.Background(), strings.NewReader(data), start, start.Add(time.Minute), func(outcomes.CRIRequestSample) error {
 			t.Fatal("unexpected callback")
 			return nil
-		})
+		}, &Stats{})
 		checkError(t, err)
 	}
 }
@@ -194,11 +194,14 @@ func TestWindowAndCallback(t *testing.T) {
 	}
 	sentinel := errors.New("secret")
 	visits := 0
-	err := cfg.Read(context.Background(), start, start.Add(time.Minute), func(outcomes.CRIRequestSample) error {
+	stats, err := cfg.ReadMeasured(context.Background(), start, start.Add(time.Minute), func(outcomes.CRIRequestSample) error {
 		visits++
 		return sentinel
 	})
 	checkError(t, err)
+	if stats.Rows != 2 || stats.Bytes != int64(2*len(row)+1) {
+		t.Fatalf("incomplete stats on callback error: %+v", stats)
+	}
 	if !errors.Is(err, sentinel) || visits != 1 {
 		t.Fatal("visitor error was lost")
 	}
@@ -216,5 +219,147 @@ func TestStopDuringRead(t *testing.T) {
 	cfg := Config{Endpoint: srv.URL, Service: "orders"}
 	if err := cfg.Read(ctx, start, start.Add(time.Minute), discard); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
+	}
+}
+
+func TestBusinessProjection(t *testing.T) {
+	const (
+		service     = `"service":="orders"`
+		message     = ` AND message:="request.done"`
+		unpack      = " | fields _time,_msg | unpack_json from _msg fields "
+		nested      = " | unpack_json from response fields (code)"
+		standard    = " | fields _time,method,route,status,duration_ms"
+		application = " | fields _time,method,path,status,duration"
+	)
+	for _, tc := range []struct {
+		name        string
+		app, unpack bool
+		field, want string
+	}{
+		{"unpack application", true, true, "", service + message + unpack + "(method,path,status,duration)" + application},
+		{"unpack standard", false, true, "", service + unpack + "(method,route,status,duration_ms)" + standard},
+		{"direct", false, false, "result", service + standard + ",result"},
+		{"direct in message", true, true, "result", service + message + unpack + "(method,path,status,duration,result)" + application + ",result"},
+		{"nested", false, false, "response.code", service + " | delete code" + nested + standard + ",code"},
+		{"nested in message", true, true, "response.code", service + message + unpack + "(method,path,status,duration,response)" + nested + application + ",code"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := Config{Service: "orders", UnpackJSON: tc.unpack}
+			data := row
+			if tc.app {
+				cfg.Message = "request.done"
+				data = strings.NewReplacer(`"route"`, `"path"`, `"duration_ms"`, `"duration"`).Replace(data)
+			}
+			if tc.field != "" {
+				cfg.Business = &outcomes.BusinessRule{Field: tc.field, SuccessCodes: []int{0}}
+				_, leaf, nested := strings.Cut(tc.field, ".")
+				if !nested {
+					leaf = tc.field
+				}
+				data = strings.TrimSuffix(data, "}") + `,"` + leaf + `":-543210}`
+			}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if q := r.URL.Query().Get("query"); q != tc.want {
+					t.Errorf("query %q, want %q", q, tc.want)
+				}
+				io.WriteString(w, data)
+			}))
+			defer srv.Close()
+			cfg.Endpoint = srv.URL
+			seen := 0
+			stats, err := cfg.ReadMeasured(context.Background(), start, start.Add(time.Minute), func(s outcomes.CRIRequestSample) error {
+				seen++
+				if s.Status != 200 || s.BusinessKnown != (tc.field != "") || s.BusinessFailed != s.BusinessKnown {
+					t.Error("unexpected classification")
+				}
+				encoded, err := json.Marshal(s)
+				if err != nil || strings.Contains(string(encoded), "-543210") {
+					t.Error("raw business code leaked")
+				}
+				return nil
+			})
+			if err != nil || seen != 1 || stats != (Stats{Bytes: int64(len(data)), Rows: 1}) {
+				t.Fatalf("got stats %+v, visits %d, err %v", stats, seen, err)
+			}
+		})
+	}
+}
+
+func TestBusinessValidation(t *testing.T) {
+	cfg := Config{Endpoint: "https://example.org", Service: "orders", Field: "app", NamespaceField: "ns", Namespace: "sample"}
+	for _, field := range []string{
+		"", "x,y", "response.code | fields *", "a.b.c", "_msg", "response._time", "_stream.code",
+		"route", "path", "status", "duration_ms", "duration", "method", "service", "message", "app", "ns",
+		"status.code", "response.status", "x.x", "response", "response.body", "response.headers",
+	} {
+		cfg.Business = &outcomes.BusinessRule{Field: field, SuccessCodes: []int{0}}
+		if err := cfg.Validate(); !errors.Is(err, errConfig) {
+			t.Errorf("invalid field %q accepted", field)
+		}
+	}
+	cfg.Business = &outcomes.BusinessRule{Field: "result"}
+	checkError(t, cfg.Validate())
+	cfg.NamespaceField = "response.code"
+	cfg.Business = &outcomes.BusinessRule{Field: "response.code", SuccessCodes: []int{0}}
+	checkError(t, cfg.Validate())
+	cfg.Business = nil
+	cfg.UnpackJSON, cfg.Message, cfg.MessageField = true, "request.done", "_msg"
+	checkError(t, cfg.Validate())
+}
+
+func TestBusinessResultsInResponseOrder(t *testing.T) {
+	cfg := Config{Service: "orders", Business: &outcomes.BusinessRule{Field: "response.code", SuccessCodes: []int{0, 2}}}
+	var data strings.Builder
+	for _, extra := range []string{`,"code":"0"`, `,"code":-1`, "", `,"code":"secret"`, `,"code":1.0`, `,"code":"2"`} {
+		data.WriteString(strings.TrimSuffix(row, "}") + extra + "}\n")
+	}
+	want := [][2]bool{{true, false}, {true, true}, {}, {}, {}, {true, false}}
+	i := 0
+	var stats Stats
+	err := cfg.scan(context.Background(), strings.NewReader(data.String()), start, start.Add(time.Minute), func(s outcomes.CRIRequestSample) error {
+		if i >= len(want) || [2]bool{s.BusinessKnown, s.BusinessFailed} != want[i] {
+			t.Fatalf("incorrect decision at row %d", i)
+		}
+		i++
+		return nil
+	}, &stats)
+	if err != nil || i != len(want) || stats.Rows != i || stats.Bytes != int64(data.Len()) {
+		t.Fatalf("got stats %+v visits %d err %v", stats, i, err)
+	}
+	for _, extra := range []string{`,"code":0,"code":1`, `,"code":{}`, `,"response":"secret"`, `,"_msg":"secret"`, `,"code":"0","other":"secret"`} {
+		bad := strings.TrimSuffix(row, "}") + extra + "}"
+		err := cfg.scan(context.Background(), strings.NewReader(bad), start, start.Add(time.Minute), discard, &Stats{})
+		checkError(t, err)
+	}
+}
+
+func TestMeasuredOnFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name, data string
+		truncated  bool
+		wantRows   int
+		wantErr    error
+	}{
+		{"malformed row", row + "\nsecret", false, 2, errData},
+		{"short transfer", row + "\npart", true, 1, errRead},
+		{"too many rows", strings.Repeat(row+"\n", maxRows+1), false, maxRows + 1, ErrLimit},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.truncated {
+					w.Header().Set("Content-Length", strconv.Itoa(len(tc.data)+1))
+				}
+				io.WriteString(w, tc.data)
+			}))
+			defer srv.Close()
+			cfg := Config{Endpoint: srv.URL, Service: "orders"}
+			stats, err := cfg.ReadMeasured(context.Background(), start, start.Add(time.Minute), func(outcomes.CRIRequestSample) error {
+				t.Fatal("visited incomplete response")
+				return nil
+			})
+			if !errors.Is(err, tc.wantErr) || stats != (Stats{Bytes: int64(len(tc.data)), Rows: tc.wantRows}) {
+				t.Fatalf("got %+v, err %v", stats, err)
+			}
+		})
 	}
 }

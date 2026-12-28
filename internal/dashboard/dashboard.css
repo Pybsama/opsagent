@@ -134,6 +134,14 @@ details[open] .toggle::after { transform: rotate(225deg); margin-bottom: -1px; }
 .discovery tbody td:nth-child(4) { font-weight: 700; }
 .discovery small { display: block; font: 13px/1.5 var(--sans); }
 .discovery .state { font-family: var(--sans); }
+.discovery tbody .discovery-evidence > td {
+  border-top: none;
+  padding: 0 8px 12px;
+  text-align: left;
+  font-family: var(--sans);
+}
+.route-evidence { display: flex; flex-wrap: wrap; gap: 2px 20px; margin-bottom: 4px; }
+.discovery p.meta { font-size: 13px; }
 
 @container (max-width: 860px) {
   .discovery thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
@@ -149,7 +157,10 @@ details[open] .toggle::after { transform: rotate(225deg); margin-bottom: -1px; }
     color: var(--muted);
     font: 13px/1.5 var(--sans);
   }
-  .discovery td:last-child small, .discovery td:nth-child(3) small { display: inline; margin-left: 8px; }
+  .discovery tbody tr.discovery-evidence { padding: 0 10px 12px; border-top: none; }
+  .discovery tbody .discovery-evidence > td { padding: 0; }
+  .discovery tr:not(.discovery-evidence) td:last-child small,
+  .discovery td:nth-child(3) small { display: inline; margin-left: 8px; }
 }
 
 #trend {
@@ -375,3 +386,5 @@ dd { font-size: 18px; font-weight: 600; }
   .history { position: static; max-height: none; }
   #events { max-height: 230px; }
 }
+
+.state.watch { color: #f4c875; }

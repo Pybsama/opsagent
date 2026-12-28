@@ -69,7 +69,7 @@ func TestDiscoveryRowJSON(t *testing.T) {
 	r := classifyDiscovery(discoverySample{100, 0, 0}, nil, nil, 1, 0)
 	r.ID, r.Method = "a", "GET"
 	b, err := json.Marshal(r)
-	if err != nil || string(b) != `{"id":"a","method":"GET","requests":100,"p95_ms":0,"errors_5xx":0,"baseline_source":"learning","baseline_windows":0,"status":"learning","reasons":[]}` {
+	if err != nil || string(b) != `{"max_ms":0,"slow_requests":0,"business_known":0,"business_failures":0,"business_failed_200":0,"id":"a","method":"GET","requests":100,"p95_ms":0,"errors_5xx":0,"baseline_source":"learning","baseline_windows":0,"status":"learning","reasons":[]}` {
 		t.Fatal(string(b), err)
 	}
 }

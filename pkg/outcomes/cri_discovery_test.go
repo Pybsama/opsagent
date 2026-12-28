@@ -142,3 +142,22 @@ func TestScanCRIRequestsStop(t *testing.T) {
 		t.Fatal(calls, err)
 	}
 }
+
+func TestDiscoveryRouteID(t *testing.T) {
+	want := scanRequests(t, "", criRow)[0].ID
+	for _, path := range []string{"/orders/:orderID", "/orders/42?secret", "/orders/abcd1234"} {
+		got, err := outcomes.DiscoveryRouteID("POST", path)
+		if err != nil || got != want {
+			t.Errorf("route %q: %q, %v, want %q", path, got, err, want)
+		}
+	}
+	for _, tc := range []struct{ method, path string }{
+		{"", "/"}, {"post", "/"}, {"Post", "/"}, {"GET ", "/"}, {strings.Repeat("A", 17), "/"},
+		{"POST", ""}, {"POST", "/secret/../x"}, {"POST", "/" + strings.Repeat("a", 129)},
+	} {
+		id, err := outcomes.DiscoveryRouteID(tc.method, tc.path)
+		if err == nil || id != "" || strings.Contains(err.Error(), "secret") {
+			t.Errorf("expected no ID and a redacted error, got %q, %v", id, err)
+		}
+	}
+}

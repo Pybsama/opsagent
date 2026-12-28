@@ -18,12 +18,14 @@ import (
 // segments can still carry private information. IDs are deterministic, not
 // secret, and can be guessed from known routes.
 type CRIRequestSample struct {
-	At         time.Time `json:"at"`
-	ID         string    `json:"id"`
-	Method     string    `json:"-"`
-	Template   string    `json:"-"`
-	DurationMS int       `json:"duration_ms"`
-	Status     int       `json:"status"`
+	At             time.Time `json:"at"`
+	ID             string    `json:"id"`
+	Method         string    `json:"-"`
+	Template       string    `json:"-"`
+	DurationMS     int       `json:"duration_ms"`
+	Status         int       `json:"status"`
+	BusinessKnown  bool      `json:"-" yaml:"-"`
+	BusinessFailed bool      `json:"-" yaml:"-"`
 }
 
 // ScanCRIRequests visits complete requests in input order. With an empty
@@ -37,6 +39,17 @@ type CRIRequestSample struct {
 // Discovery limits methods to 16 bytes and paths to 512 bytes, 32 segments
 // and 128 bytes per segment. No URL decoding or path cleaning is performed.
 func ScanCRIRequests(ctx context.Context, input io.Reader, service, message string, visit func(CRIRequestSample) error) error {
+	return ScanCRIRequestsWithBusiness(ctx, input, service, message, nil, visit)
+}
+
+// ScanCRIRequestsWithBusiness adds optional business code classification
+// to ScanCRIRequests. A nil rule leaves both business flags false.
+func ScanCRIRequestsWithBusiness(ctx context.Context, input io.Reader, service, message string, rule *BusinessRule, visit func(CRIRequestSample) error) error {
+	if rule != nil {
+		if err := rule.Validate(); err != nil {
+			return err
+		}
+	}
 	if visit == nil || (message != "" && !requestName.MatchString(message)) {
 		return errors.New("outcomes: need a visitor and valid CRI message identifier")
 	}
@@ -49,14 +62,18 @@ func ScanCRIRequests(ctx context.Context, input io.Reader, service, message stri
 		if err != nil || rec.status == 0 {
 			return record{}, false, err
 		}
-		template := discoveryTemplate(route.route)
-		if len(route.method) > 16 || template == "" {
-			return record{}, false, errors.New("invalid or oversized CRI discovery method or path")
+		id, template, err := discoveryRoute(route.method, route.route)
+		if err != nil {
+			return record{}, false, err
 		}
-		sum := sha256.Sum256([]byte(route.method + " " + template))
 		sample := CRIRequestSample{
-			At: rec.at, ID: "r-" + hex.EncodeToString(sum[:8]),
+			At: rec.at, ID: id,
 			Method: route.method, Template: template, DurationMS: int(rec.ms), Status: int(rec.status),
+		}
+		if rule != nil {
+			// decodeCRI has already validated the header and object.
+			payload := bytes.SplitN(line, []byte(" "), 4)[3]
+			sample.BusinessKnown, sample.BusinessFailed = rule.classifyObject(object(bytes.TrimSpace(payload)))
 		}
 		if err := visit(sample); err != nil {
 			return record{}, false, discoveryVisitError{err}
@@ -97,6 +114,22 @@ func discoveryRouteLine(line []byte) []byte {
 	}
 	header := line[:len(line)-len(parts[3])]
 	return append(header[:len(header):len(header)], payload...)
+}
+
+// DiscoveryRouteID returns the same ID as ScanCRIRequests for an uppercase
+// method and a path or route template. Query strings are ignored.
+func DiscoveryRouteID(method, path string) (string, error) {
+	id, _, err := discoveryRoute(method, path)
+	return id, err
+}
+
+func discoveryRoute(method, path string) (id, template string, err error) {
+	template = discoveryTemplate(path)
+	if len(method) > 16 || !methodName.MatchString(method) || template == "" {
+		return "", "", errors.New("invalid or oversized CRI discovery method or path")
+	}
+	sum := sha256.Sum256([]byte(method + " " + template))
+	return "r-" + hex.EncodeToString(sum[:8]), template, nil
 }
 
 var discoveryParam = regexp.MustCompile(`^[0-9]+$|^[a-fA-F0-9]{8,}$`)
