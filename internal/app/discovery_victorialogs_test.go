@@ -89,7 +89,7 @@ func TestVictoriaClosedWindows(t *testing.T) {
 		}
 		return e
 	}
-	if e := run(); e.Status != "incomplete" || e.Discovery.State != "unavailable" || calls.Load() != 2 {
+	if e := run(); e.Status != "incomplete" || e.Discovery.State != "unavailable" || calls.Load() != 2 || e.Discovery.QueryStats.Queries != 2 || e.Discovery.QueryStats.FailedQueries != 1 || e.Discovery.QueryStats.Rows != 20 {
 		t.Fatal(e)
 	}
 	for _, first := range []bool{true, false} {

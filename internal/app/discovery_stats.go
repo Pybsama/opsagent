@@ -12,18 +12,25 @@ type discoverySample struct {
 }
 
 type discoveryRow struct {
-	ID              string   `json:"id"`
-	Method          string   `json:"method"`
-	Template        string   `json:"template,omitempty"`
-	Requests        int      `json:"requests"`
-	P95MS           int      `json:"p95_ms"`
-	Errors5xx       int      `json:"errors_5xx"`
-	BaselineMS      *int     `json:"baseline_ms,omitempty"`
-	BaselineSource  string   `json:"baseline_source"`
-	BaselineWindows int      `json:"baseline_windows"`
-	Status          string   `json:"status"`
-	Reasons         []string `json:"reasons"`
-	Ratio           *float64 `json:"ratio,omitempty"`
+	Confidence        string       `json:"confidence,omitempty"`
+	MaxMS             int          `json:"max_ms"`
+	SlowRequests      int          `json:"slow_requests"`
+	BusinessKnown     int          `json:"business_known"`
+	BusinessFailures  int          `json:"business_failures"`
+	BusinessFailed200 int          `json:"business_failed_200"`
+	Policy            *routePolicy `json:"policy,omitempty"`
+	ID                string       `json:"id"`
+	Method            string       `json:"method"`
+	Template          string       `json:"template,omitempty"`
+	Requests          int          `json:"requests"`
+	P95MS             int          `json:"p95_ms"`
+	Errors5xx         int          `json:"errors_5xx"`
+	BaselineMS        *int         `json:"baseline_ms,omitempty"`
+	BaselineSource    string       `json:"baseline_source"`
+	BaselineWindows   int          `json:"baseline_windows"`
+	Status            string       `json:"status"`
+	Reasons           []string     `json:"reasons"`
+	Ratio             *float64     `json:"ratio,omitempty"`
 }
 
 // Windows are already time-aligned by the caller. Never mix seasonal and
@@ -86,4 +93,57 @@ func discoveryMedian(windows []discoverySample, minimum int) (int, int) {
 	lo, hi := values[(n-1)/2], values[n/2]
 	// Round down to whole milliseconds without overflowing lo + hi.
 	return lo + (hi-lo)/2, n
+}
+
+// Confidence describes sample volume only. The known failure count divided
+// by all requests is a lower bound, even if some codes cannot be parsed.
+func (row *discoveryRow) addEvidence(h *discoveryHistogram, p routePolicy) {
+	row.Policy = &p
+	row.BusinessKnown, row.BusinessFailures, row.BusinessFailed200 = h.Known, h.Failures, h.Failed200
+	for ms, n := range h.Counts {
+		row.MaxMS = max(ms, row.MaxMS)
+		if ms >= p.SlowMS {
+			row.SlowRequests += n
+		}
+	}
+	row.Confidence = "high"
+	if h.Requests < 5 {
+		row.Confidence = "low"
+	} else if h.Requests < 20 {
+		row.Confidence = "medium"
+	}
+	sparse := h.Requests < p.MinRequests
+	enough := func(n, pct int) bool { return n > 0 && int64(n)*100 >= int64(h.Requests)*int64(pct) }
+	flag := func(reason string, alert bool) {
+		row.Reasons = append(row.Reasons, reason)
+		if alert {
+			row.Status = "alert"
+		} else if row.Status != "alert" {
+			row.Status = "watch"
+		}
+	}
+	if row.MaxMS >= p.ExtremeMS {
+		flag("extreme_latency", false)
+	}
+	if sparse && h.Requests >= 5 && row.SlowRequests >= 2 && enough(row.SlowRequests, p.SlowPercent) {
+		flag("slow_fraction", true)
+	}
+	if p.BusinessEnabled {
+		if enough(h.Failures, p.BusinessPercent) {
+			flag("business_failure", !sparse || h.Requests >= 5 && h.Failures >= 2)
+		}
+		if h.Known < h.Requests && row.Status != "alert" && row.Status != "watch" {
+			row.Status = "unknown"
+		}
+	}
+}
+
+func (row discoveryRow) priority() int {
+	switch row.Status {
+	case "alert":
+		return 0
+	case "watch":
+		return 1
+	}
+	return 2
 }

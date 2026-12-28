@@ -14,6 +14,8 @@ import (
 )
 
 type discoveryReport struct {
+	WatchCount  int            `json:"watch_count"`
+	QueryStats  *queryStats    `json:"query_stats,omitempty"`
 	Source      string         `json:"source"`
 	State       string         `json:"state"`
 	Start       time.Time      `json:"start"`
@@ -35,9 +37,12 @@ func (m *monitor) discoveryRound(ctx context.Context, at time.Time) (incident, e
 	end := at.UTC().Truncate(c.window)
 	if c.vl.enabled {
 		end = at.UTC().Add(-c.vl.delay).Truncate(c.window)
+		if !c.vl.end.IsZero() {
+			end = c.vl.end
+		}
 	}
-	s := discoveryStore{db: m.journal.db, end: end, width: c.window, show: c.stream.showTemplates}
-	d := &discoveryReport{Source: "cri", Start: end.Add(-c.window), End: end, MinRequests: c.stream.minRequests, Routes: []discoveryRow{}}
+	s := discoveryStore{rules: c.rules, db: m.journal.db, end: end, width: c.window, show: c.stream.showTemplates}
+	d := &discoveryReport{Source: "cri", Start: end.Add(-c.window), End: end, MinRequests: c.rules.resolve("", c.stream.minRequests, c.apiP95MS).MinRequests, Routes: []discoveryRow{}}
 	var last incident
 	if prior := m.journal.snapshot().Incidents; len(prior) > 0 {
 		last = prior[0]
@@ -48,10 +53,11 @@ func (m *monitor) discoveryRound(ctx context.Context, at time.Time) (incident, e
 	}
 	if c.vl.enabled {
 		d.Source = "victorialogs"
-		d.State = c.vl.read(ctx, &s)
+		d.QueryStats = &queryStats{}
+		d.State = c.vl.read(ctx, &s, d.QueryStats)
 	} else {
 		v := m.consumeStream(ctx, &s, func(reader *bytes.Reader) error {
-			return outcomes.ScanCRIRequests(ctx, reader, c.service, c.criMessage, s.visit)
+			return outcomes.ScanCRIRequestsWithBusiness(ctx, reader, c.service, c.criMessage, c.rules.business, s.visit)
 		})
 		d.State = v.State
 		if v.HistoryGap || last.Discovery != nil && last.Discovery.State == "history_gap" {
@@ -123,26 +129,31 @@ func (s *discoveryStore) build(d *discoveryReport, absolute int, prior map[strin
 		}
 		open := make(map[string]int)
 		rows := make([]discoveryRow, 0, len(current.Routes))
+		confirmed := make(map[string]bool)
+		watches := 0
 		for id, h := range current.Routes {
 			sample := h.sample()
-			row := classifyDiscovery(sample, days[id], recent[id], d.MinRequests, absolute)
+			policy := s.rules.resolve(id, d.MinRequests, absolute)
+			row := classifyDiscovery(sample, days[id], recent[id], policy.MinRequests, policy.APIP95MS)
 			if frozen := prior[id]; frozen > 0 && (row.BaselineMS == nil || *row.BaselineMS != frozen) {
-				row = classifyAgainst(sample, d.MinRequests, absolute, &frozen, "frozen", 0)
+				row = classifyAgainst(sample, policy.MinRequests, policy.APIP95MS, &frozen, "frozen", 0)
 			}
 			row.ID, row.Method, row.Template = id, h.Method, h.Template
-			switch row.Status {
-			case "alert":
+			row.addEvidence(h, policy)
+			old, wasOpen := prior[id]
+			if row.Status == "watch" {
+				watches++
+			}
+			if row.Status == "alert" {
+				confirmed[id] = true
 				open[id] = 0
 				if slices.Contains(row.Reasons, "relative_p95") {
 					open[id] = *row.BaselineMS
-				}
-			case "ok", "learning":
-				// Learning can clear absolute/error-only alarms when traffic is
-				// sufficient. A relative alarm always has a frozen baseline above.
-			case "low_volume":
-				if old, ok := prior[id]; ok {
+				} else if h.Requests < policy.MinRequests {
 					open[id] = old
 				}
+			} else if wasOpen && (h.Requests < policy.MinRequests || row.Status == "unknown" || row.Status == "watch") {
+				open[id] = old
 			}
 			rows = append(rows, row)
 		}
@@ -156,11 +167,8 @@ func (s *discoveryStore) build(d *discoveryReport, absolute int, prior map[strin
 			return nil
 		}
 		slices.SortFunc(rows, func(a, b discoveryRow) int {
-			if (a.Status == "alert") != (b.Status == "alert") {
-				if a.Status == "alert" {
-					return -1
-				}
-				return 1
+			if a.priority() != b.priority() {
+				return cmp.Compare(a.priority(), b.priority())
 			}
 			if a.P95MS != b.P95MS {
 				return cmp.Compare(b.P95MS, a.P95MS)
@@ -168,11 +176,12 @@ func (s *discoveryStore) build(d *discoveryReport, absolute int, prior map[strin
 			return cmp.Compare(a.ID, b.ID)
 		})
 		for id := range open {
-			if h := current.Routes[id]; h == nil || h.Requests < d.MinRequests {
+			if !confirmed[id] {
 				d.Unresolved = append(d.Unresolved, id)
 			}
 		}
 		slices.Sort(d.Unresolved)
+		d.WatchCount = watches
 		d.Open, d.RouteCount, d.AlertCount = open, len(rows), len(open)-len(d.Unresolved)
 		d.Routes = rows[:min(64, len(rows))]
 		return nil
@@ -198,11 +207,20 @@ func (m *monitor) discoveryTransition(ctx context.Context, at time.Time, d *disc
 		e.Signals = []string{fmt.Sprintf("发现 %d 个异常接口", d.AlertCount)}
 		for _, row := range d.Routes[:min(len(d.Routes), 3)] {
 			if row.Status == "alert" {
-				e.Signals = append(e.Signals, fmt.Sprintf("%s P95 %d ms，5xx %d/%d", row.ID, row.P95MS, row.Errors5xx, row.Requests))
+				line := fmt.Sprintf("%s P95 %d ms，最大 %d ms，5xx %d/%d", row.ID, row.P95MS, row.MaxMS, row.Errors5xx, row.Requests)
+				if row.BusinessFailures > 0 {
+					line += fmt.Sprintf("，业务失败 %d 次", row.BusinessFailures)
+				}
+				e.Signals = append(e.Signals, line)
 			}
 		}
 	case len(prior) > 0:
 		e.Status = "recovered"
+	case d.WatchCount > 0:
+		e.Status = "watch"
+	}
+	if d.WatchCount > 0 {
+		e.Signals = append(e.Signals, fmt.Sprintf("%d 个接口需要观察", d.WatchCount))
 	}
 	if d.State != "ready" {
 		e.Missing = []string{d.Source}
@@ -226,7 +244,7 @@ func (m *monitor) discoveryTransition(ctx context.Context, at time.Time, d *disc
 		e.Pending = true
 	}
 	recovered := e.Status == "recovered"
-	if changed || d.State != oldState || (e.Status == "incomplete") != (last.Status == "incomplete") || send {
+	if changed || watchChanged(last.Discovery, d) || d.State != oldState || (e.Status == "incomplete") != (last.Status == "incomplete") || send {
 		if err := e.markChanged(); err != nil {
 			return e, err
 		}
@@ -249,4 +267,21 @@ func (m *monitor) discoveryTransition(ctx context.Context, at time.Time, d *disc
 		e.OpenNotice = ""
 	}
 	return e, ctx.Err()
+}
+
+// A watch-list change is journaled locally, but never arms a notification.
+func watchChanged(a, b *discoveryReport) bool {
+	ids := func(d *discoveryReport) []string {
+		var out []string
+		if d != nil {
+			for _, row := range d.Routes {
+				if row.Status == "watch" {
+					out = append(out, row.ID)
+				}
+			}
+		}
+		slices.Sort(out)
+		return out
+	}
+	return !slices.Equal(ids(a), ids(b))
 }

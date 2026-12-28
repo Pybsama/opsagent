@@ -90,7 +90,7 @@ func (c monitorConfig) criOptions(end time.Time) outcomes.CRIOptions {
 
 func (c monitorConfig) criScope() string {
 	if c.stream.discover {
-		return fmt.Sprintf("/discovery-v1=%x", sha256.Sum256([]byte(fmt.Sprint(c.window, "/", c.stream.showTemplates, criMessageScope(c.criMessage)))))
+		return fmt.Sprintf("/discovery-v1=%x", sha256.Sum256([]byte(fmt.Sprint(c.window, "/", c.stream.showTemplates, criMessageScope(c.criMessage), c.rules.binding))))
 	}
 	if len(c.stream.routes) > 0 {
 		return fmt.Sprintf("/cri-multi-v1=%x", sha256.Sum256([]byte(c.stream.routeKey()+"\x00"+c.window.String()+criMessageScope(c.criMessage))))

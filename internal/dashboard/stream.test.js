@@ -395,3 +395,77 @@ test("discovery history searches method, template and ID with route-scoped alert
   assert.equal(dashboard.matchesEvent(record, "route-2", "alert"), true);
   assert.equal(dashboard.matchesEvent(record, "missing", ""), false);
 });
+
+const policy = {
+  min_requests: 5, slow_ms: 500, slow_percent: 25, extreme_ms: 5000, api_p95_ms: 900,
+  business_percent: 2.5, custom: true, business_enabled: true
+};
+const observation = {
+  id: "route-3", method: "GET", template: "/preview", requests: 3, p95_ms: 6500, max_ms: 6500,
+  slow_requests: 1, errors_5xx: 0, business_known: 2, business_failures: 1, business_failed_200: 1,
+  baseline_source: "learning", status: "watch", confidence: "low", policy,
+  reasons: ["extreme_latency", "slow_fraction", "business_failure"]
+};
+
+test("discovery separates watch from alert and shows sample tiers, active limits and denominators", () => {
+  const routes = [
+    {...discovered, confidence: "high", policy: {...policy, custom: false, business_enabled: false}},
+    observation, {...anomaly, confidence: "medium", requests: 12, policy}
+  ];
+  const record = {service: "api", id: "event-4", status: "alert", discovery: {...discovery, routes, watch_count: 2}};
+  dashboard.showLatest(record);
+  dashboard.showDetail(record);
+  for (const id of ["stream", "detail"]) {
+    const panel = getElementById(id).querySelectorAll(".discovery")[0];
+    const text = panel.textContent;
+    assert.match(text, /默认样本门槛 ≥ 20 次请求.*本窗告警 1 个 仅观察 2 个/);
+    assert.match(text, /低 < 5，中 5–19，高 ≥ 20.*不代表故障概率.*仅观察不会触发新告警/);
+    assert.match(text, /POST \/pay.*样本置信度 中.*GET \/preview.*仅观察 单次请求极慢、慢请求占比超标、业务返回码异常 样本置信度 低.*GET \/orders.*样本置信度 高/);
+    const [alert, watch, ok] = panel.querySelectorAll(".discovery-evidence");
+    assert.equal(watch.children[0].colSpan, 7);
+    assert.equal(watch["aria-label"], "GET /preview 的采样证据与阈值");
+    assert.match(watch.textContent, /最慢 6500 ms 慢请求 1\/3（33.33%） 业务失败 1\/2（50.00%） · 其中 HTTP 200 有 1 次 返回码未知 1 次/);
+    assert.match(watch.textContent, /自定义阈值 · 请求数 ≥ 5 次 · P95 ≥ 900 ms · 慢请求 ≥ 500 ms · 慢请求占比 ≥ 25% · 极慢请求 ≥ 5000 ms · 业务失败率 ≥ 2.5%/);
+    assert.match(alert.textContent, /最慢 — 慢请求 — 业务失败 —/);
+    assert.match(ok.textContent, /业务码检查未启用 默认阈值/);
+    assert.doesNotMatch(ok.textContent, /业务失败/);
+  }
+  assert.deepEqual(historyHints(record), ["POST /pay · 告警"]);
+  assert.deepEqual(historyHints(record, "route-3"), ["GET /preview · 仅观察"]);
+  assert.equal(dashboard.matchesEvent(record, "route-3", "alert"), false);
+  assert.deepEqual(historyHints({...record, status: "ok", discovery: {...record.discovery,
+    routes: [discovered, observation], alert_count: 0, watch_count: 1}}), ["GET /preview · 仅观察"]);
+});
+
+test("discovery distinguishes unknown business outcomes, measured zero and impossible counts", () => {
+  const base = {...observation, status: "unknown", reasons: [], max_ms: 0, p95_ms: 0,
+    slow_requests: 0, business_known: 0, business_failures: 0, business_failed_200: 0};
+  const routes = [base, {...base, id: "known", status: "low_volume", business_known: 3},
+    {...base, id: "bad", max_ms: -1, slow_requests: 4, business_known: 4},
+    {...base, id: "bad-failures", business_known: 1, business_failures: 2},
+    {...base, id: "bad-200", business_known: 2, business_failures: 1, business_failed_200: 2}];
+  dashboard.showLatest({discovery: {...discovery, routes, watch_count: 0, alert_count: 0}});
+  const panel = getElementById("stream").querySelectorAll(".discovery")[0];
+  assert.match(panel.textContent, /仅观察 0 个.*业务结果未知/);
+  assert.equal(dashboard.discoveryHint({state: "ready", routes}), "GET /preview · 业务结果未知");
+  const [unknown, zero, bad, failures, subset] = panel.querySelectorAll(".route-evidence");
+  assert.match(unknown.textContent, /最慢 0 ms 慢请求 0\/3（0.00%） 业务失败 — 返回码未知 3 次/);
+  assert.match(zero.textContent, /业务失败 0\/3（0.00%） · 其中 HTTP 200 有 0 次/);
+  assert.equal(bad.textContent, "最慢 — 慢请求 — 业务失败 —");
+  assert.match(failures.textContent, /业务失败 — 返回码未知 2 次/);
+  assert.match(subset.textContent, /业务失败 1\/2（50.00%） 返回码未知 1 次/);
+  assert.doesNotMatch(panel.textContent, /NaN|Infinity|undefined/);
+});
+
+test("discovery query costs remain visible on incomplete reads and clear for legacy records", () => {
+  const stats = {queries: 4, cache_hits: 8, rows: 0, bytes: 1209, elapsed_ms: 12, failed_queries: 1};
+  const partial = {...discovery, source: "victorialogs", query_stats: stats, state: "partial", watch_count: 0};
+  dashboard.showLatest({discovery: partial});
+  const panel = getElementById("stream");
+  assert.match(panel.textContent, /查询成本 查询 4 次 缓存命中 8 次 行数 0 数据量 1209 B 耗时 12 ms 失败 1 次/);
+  assert.doesNotMatch(panel.textContent, /仅观察|本窗告警|route-1/);
+  dashboard.showDetail({discovery: {...partial, query_stats: {queries: 0, rows: -1}}});
+  assert.match(getElementById("detail").textContent, /查询成本 查询 0 次 缓存命中 — 行数 — 数据量 — 耗时 — 失败 —/);
+  dashboard.showLatest({discovery});
+  assert.doesNotMatch(panel.textContent, /查询成本|样本置信度|业务失败|仅观察|阈值 · 请求数/);
+});

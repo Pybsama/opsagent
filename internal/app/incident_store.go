@@ -13,6 +13,16 @@ import (
 
 const historyLimit = 100
 
+// Up to 64 evidence rows plus 512 unresolved route IDs.
+const maxDiscoveryBytes = 128 << 10
+
+func incidentBytes(e *incident) int {
+	if e.Discovery != nil {
+		return maxDiscoveryBytes
+	}
+	return maxSnapshotBytes
+}
+
 var errJournal = errors.New("请使用独立、私有且未被占用的监控历史库，检查文件权限、版本、服务、数据源、路由、窗口、业务映射与延迟阈值")
 
 // One writer owns the monitor. Readers obtain a consistent snapshot; once
@@ -74,7 +84,7 @@ func openJournal(path, scope string, demo, readOnly bool) (*journal, error) {
 					continue
 				}
 				var e incident
-				if len(key) != 8 || len(val) > maxSnapshotBytes || len(j.view.Incidents) >= historyLimit || json.Unmarshal(val, &e) != nil || e.ID == "" || e.At.IsZero() || !servicePattern.MatchString(e.Service) {
+				if len(key) != 8 || len(val) > maxDiscoveryBytes || len(j.view.Incidents) >= historyLimit || json.Unmarshal(val, &e) != nil || len(val) > incidentBytes(&e) || e.ID == "" || e.At.IsZero() || !servicePattern.MatchString(e.Service) {
 					return errJournal
 				}
 				j.view.Incidents = append(j.view.Incidents, e)
@@ -126,7 +136,7 @@ func (j *journal) recordWithTrend(e incident, updates []streamMinutePoint) error
 				return nil
 			}
 			raw, err := json.Marshal(e)
-			if err != nil || len(raw) > maxSnapshotBytes {
+			if err != nil || len(raw) > incidentBytes(&e) {
 				return errJournal
 			}
 			b := tx.Bucket([]byte("opsagent.monitor.v1"))

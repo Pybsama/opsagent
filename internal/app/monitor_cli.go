@@ -20,6 +20,8 @@ import (
 )
 
 type monitorConfig struct {
+	policyFile                          string
+	rules                               discoveryRules
 	vl                                  victoriaInput
 	stream                              streamConfig
 	ranking                             *nginxlog.RouteRanking
@@ -48,6 +50,7 @@ func parseMonitor(ctx context.Context, args []string, out io.Writer) (monitorCon
 	live := fs.Bool("live", false, "允许读取已授权的实例或固定日志导出")
 	singleString(fs, &c.cri, "cri-file", "单服务 CRI 文件，默认固定导出，不能与其他日志源同用")
 	c.stream.bind(fs)
+	singleString(fs, &c.policyFile, "discovery-policy", "自动发现本地 JSON 策略，包含按路由阈值与业务成功码")
 	c.vl.bind(fs)
 	singleString(fs, &c.method, "method", "CRI 请求方法（精确匹配）")
 	singleString(fs, &c.service, "service", "非敏感服务标签，通知会包含此标签")
@@ -77,6 +80,9 @@ func parseMonitor(ctx context.Context, args []string, out io.Writer) (monitorCon
 		return c, err
 	}
 	usage := errors.New("监控参数不匹配，请用 monitor --demo --once 或查看 monitor -h")
+	if err := c.loadDiscoveryPolicy(); err != nil {
+		return c, err
+	}
 	if err := c.configureVictoria(fs); err != nil {
 		return c, err
 	}

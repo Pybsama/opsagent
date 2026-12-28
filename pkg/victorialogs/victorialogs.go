@@ -31,6 +31,15 @@ type Config struct {
 	Field, Service, Message   string
 	MessageField              string // "message" (default) or "_msg"
 	Namespace, NamespaceField string // optional second exact filter, configured as a pair
+	UnpackJSON                bool   // read request fields from JSON in _msg after filtering
+	Business                  *outcomes.BusinessRule
+}
+
+// Stats measures the response body read by this client, including work done
+// before an error. It does not measure storage scanned by VictoriaLogs.
+type Stats struct {
+	Bytes int64
+	Rows  int
 }
 
 const (
@@ -79,13 +88,55 @@ func (c Config) Validate() error {
 		}
 	}
 	if c.MessageField != "" && (c.Message == "" || c.MessageField != "message" && c.MessageField != "_msg") ||
+		c.UnpackJSON && (c.MessageField == "_msg" || c.Field == "_msg" || c.NamespaceField == "_msg") ||
 		(c.Namespace != "" || c.NamespaceField != "") && (!fieldName.MatchString(c.NamespaceField) || !namespaceName.MatchString(c.Namespace)) ||
 		c.Field != "" && !fieldName.MatchString(c.Field) {
 		return errConfig
 	}
+	if c.Business != nil {
+		if c.Business.Validate() != nil || strings.EqualFold(c.Business.Field, c.Field) ||
+			strings.EqualFold(c.Business.Field, c.NamespaceField) {
+			return errConfig
+		}
+		root, leaf := c.businessFields()
+		if strings.EqualFold(root, leaf) || c.reservedField(leaf) || root != "" && c.reservedField(root) {
+			return errConfig
+		}
+		// A container may be unpacked on the server, never returned as a code.
+		switch strings.ToLower(leaf) {
+		case "request", "response", "body", "headers":
+			return errConfig
+		}
+	}
 	// Keep the service and message grammar identical to the scanner's.
 	return outcomes.ScanCRIRequests(context.Background(), strings.NewReader(""), c.Service, c.Message,
 		func(outcomes.CRIRequestSample) error { return nil })
+}
+
+func (c Config) reservedField(name string) bool {
+	switch strings.ToLower(name) {
+	case "method", "path", "route", "status", "duration", "duration_ms", "message", "service":
+		return true
+	}
+	return strings.HasPrefix(name, "_") || strings.EqualFold(name, c.Field) || strings.EqualFold(name, c.NamespaceField)
+}
+
+// A direct field has no root. Only the leaf may be returned by the query.
+func (c Config) businessFields() (root, leaf string) {
+	if c.Business == nil {
+		return "", ""
+	}
+	if root, leaf, nested := strings.Cut(c.Business.Field, "."); nested {
+		return root, leaf
+	}
+	return "", c.Business.Field
+}
+
+func (c Config) requestFields() (path, duration string) {
+	if c.Message != "" {
+		return "path", "duration"
+	}
+	return "route", "duration_ms"
 }
 
 func (c Config) query(start, end time.Time) string {
@@ -102,9 +153,30 @@ func (c Config) query(start, end time.Time) string {
 		if key == "" {
 			key = "message"
 		}
-		q += " AND " + key + ":=" + strconv.Quote(c.Message) + " | fields _time,method,path,status,duration"
-	} else {
-		q += " | fields _time,method,route,status,duration_ms"
+		q += " AND " + key + ":=" + strconv.Quote(c.Message)
+	}
+	path, duration := c.requestFields()
+	request := "method," + path + ",status," + duration
+	root, leaf := c.businessFields()
+	if c.UnpackJSON {
+		unpack := request
+		if root != "" {
+			unpack += "," + root
+		} else if leaf != "" {
+			unpack += "," + leaf
+		}
+		// Remove unrelated top-level fields first so a missing JSON key
+		// cannot inherit an unrelated value with the same name.
+		q += " | fields _time,_msg | unpack_json from _msg fields (" + unpack + ")"
+	} else if root != "" {
+		q += " | delete " + leaf
+	}
+	if root != "" {
+		q += " | unpack_json from " + root + " fields (" + leaf + ")"
+	}
+	q += " | fields _time," + request
+	if leaf != "" {
+		q += "," + leaf
 	}
 	// The HTTP API's end is exclusive. Request one extra row so a capped
 	// response can't be mistaken for a complete window.
@@ -120,6 +192,19 @@ func (c Config) query(start, end time.Time) string {
 // Both the response and converted CRI batch are limited to 8 MiB and lines
 // shorter than 16 KiB. Discard all callback results on any error.
 func (c Config) Read(ctx context.Context, start, end time.Time, visit func(outcomes.CRIRequestSample) error) error {
+	_, err := c.ReadMeasured(ctx, start, end, visit)
+	return err
+}
+
+// ReadMeasured is Read with response accounting. Bytes includes read-ahead
+// and Rows counts lines consumed, including an invalid or excess row.
+func (c Config) ReadMeasured(ctx context.Context, start, end time.Time, visit func(outcomes.CRIRequestSample) error) (Stats, error) {
+	var stats Stats
+	err := c.read(ctx, start, end, visit, &stats)
+	return stats, err
+}
+
+func (c Config) read(ctx context.Context, start, end time.Time, visit func(outcomes.CRIRequestSample) error, stats *Stats) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -168,18 +253,19 @@ func (c Config) Read(ctx context.Context, start, end time.Time, visit func(outco
 	if resp.ContentLength > applog.MaxBytes {
 		return ErrLimit
 	}
-	return c.scan(ctx, resp.Body, start, end, visit)
+	return c.scan(ctx, resp.Body, start, end, visit, stats)
 }
 
-func (c Config) scan(ctx context.Context, body io.Reader, start, end time.Time, visit func(outcomes.CRIRequestSample) error) error {
-	path, duration := "route", "duration_ms"
-	if c.Message != "" {
-		path, duration = "path", "duration"
-	}
+func (c Config) scan(ctx context.Context, body io.Reader, start, end time.Time, visit func(outcomes.CRIRequestSample) error, stats *Stats) error {
+	path, duration := c.requestFields()
+	_, leaf := c.businessFields()
+	type decision struct{ known, failed bool }
+	var decisions []decision
 	limited := &io.LimitedReader{R: body, N: applog.MaxBytes + 1}
+	defer func() { stats.Bytes = applog.MaxBytes + 1 - limited.N }()
 	r := bufio.NewReaderSize(limited, applog.MaxLineBytes)
 	var batch bytes.Buffer
-	for rows := 0; ; rows++ {
+	for {
 		line, err := r.ReadSlice('\n')
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -193,14 +279,19 @@ func (c Config) scan(ctx context.Context, body io.Reader, start, end time.Time, 
 		if len(line) == 0 {
 			break
 		}
-		if rows >= maxRows {
+		stats.Rows++
+		if stats.Rows > maxRows {
 			return ErrLimit
 		}
-		fields := decodeRow(line)
+		fields := decodeRow(line, path, duration, leaf)
 		at, err := time.Parse(time.RFC3339Nano, fields["_time"])
 		if err != nil || at.Before(start) || !at.Before(end) || fields["method"] == "" ||
 			fields[path] == "" || fields["status"] == "" || fields[duration] == "" {
 			return errData
+		}
+		if c.Business != nil {
+			known, failed := c.Business.Classify(fields[leaf])
+			decisions = append(decisions, decision{known, failed})
 		}
 		route, _, _ := strings.Cut(fields[path], "?")
 		payload := map[string]any{
@@ -220,13 +311,32 @@ func (c Config) scan(ctx context.Context, body io.Reader, start, end time.Time, 
 			return ErrLimit
 		}
 	}
-	return outcomes.ScanCRIRequests(ctx, &batch, c.Service, c.Message, visit)
+	// Each generated CRI line is a matching request. Carry only its two
+	// classification flags across conversion, never the raw business code.
+	if c.Business != nil {
+		next := visit
+		visit = func(s outcomes.CRIRequestSample) error {
+			if len(decisions) == 0 {
+				return errData
+			}
+			s.BusinessKnown, s.BusinessFailed = decisions[0].known, decisions[0].failed
+			decisions = decisions[1:]
+			return next(s)
+		}
+	}
+	if err := outcomes.ScanCRIRequests(ctx, &batch, c.Service, c.Message, visit); err != nil {
+		return err
+	}
+	if len(decisions) != 0 {
+		return errData
+	}
+	return nil
 }
 
 // VictoriaLogs encodes field values as strings. Also accept JSON numbers for
-// status and duration without rounding or changing their original spelling.
-// Reject duplicate fields and anything outside the five-column projection.
-func decodeRow(line []byte) map[string]string {
+// numeric fields without rounding or changing their original spelling.
+// Reject duplicate fields and anything outside the requested projection.
+func decodeRow(line []byte, path, duration, leaf string) map[string]string {
 	if !utf8.Valid(line) {
 		return nil
 	}
@@ -239,7 +349,12 @@ func decodeRow(line []byte) map[string]string {
 	for d.More() {
 		key, err := d.Token()
 		name, ok := key.(string)
-		if _, seen := fields[name]; err != nil || !ok || seen || len(fields) == 5 {
+		if _, seen := fields[name]; err != nil || !ok || seen || name == "" {
+			return nil
+		}
+		switch name {
+		case "_time", "method", path, "status", duration, leaf:
+		default:
 			return nil
 		}
 		value, err := d.Token()
@@ -250,7 +365,7 @@ func decodeRow(line []byte) map[string]string {
 		case string:
 			fields[name] = v
 		case json.Number:
-			if name != "status" && name != "duration" && name != "duration_ms" {
+			if name != "status" && name != duration && name != leaf {
 				return nil
 			}
 			fields[name] = v.String()

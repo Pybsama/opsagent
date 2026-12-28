@@ -27,7 +27,7 @@ const metrics = {
   egress_mbps: "出口带宽", limit_mbps: "出口上限", loss_pct: "丢包率", rtt_ms: "往返时延"
 };
 const units = { ms: " ms", pct: "%", mbps: " Mbps", s: " 条/秒" };
-const states = { alert: "告警", recovered: "已恢复", incomplete: "数据不全", ok: "正常" };
+const states = { watch: "仅观察", alert: "告警", recovered: "已恢复", incomplete: "数据不全", ok: "正常" };
 const aiStates = {
   disabled: "未启用", selected: "已采用", fallback: "已回退到规则", budget: "预算受限", skipped: "已跳过"
 };
@@ -397,12 +397,16 @@ const discoveryStates = {
   ready: "已采样", empty: "窗口内未见请求", partial: "数据不完整", catching_up: "正在追平",
   history_gap: "历史可能不完整", unavailable: "数据不可用", capacity: "已达容量上限"
 };
-const discoveryStatuses = {alert: "告警", ok: "正常", learning: "学习中", low_volume: "样本不足"};
+const discoveryStatuses = {
+  alert: "告警", watch: "仅观察", ok: "正常", learning: "学习中", low_volume: "样本不足", unknown: "业务结果未知"
+};
+const confidenceLevels = {low: "低", medium: "中", high: "高"};
 const baselineSources = {
   same_time: "过去 7 天同时段", recent: "前 7 个固定窗口", learning: "基线学习中", frozen: "触发告警时的基线"
 };
 const discoveryReasons = {
-  relative_p95: "P95 较基线升高", absolute_p95: "P95 达到绝对阈值", http_5xx: "HTTP 5xx 占比超标"
+  relative_p95: "P95 较基线升高", absolute_p95: "P95 达到绝对阈值", http_5xx: "HTTP 5xx 占比超标",
+  extreme_latency: "单次请求极慢", slow_fraction: "慢请求占比超标", business_failure: "业务返回码异常"
 };
 
 function discoveredRoutes(d) {
@@ -431,7 +435,79 @@ function discoveryHint(d, term, status) {
   const alert = rows.find(r => r.status === "alert");
   if (alert) return discoveryName(alert) + " · 告警";
   if (pending.length) return pending.length + " 个接口的先前告警待确认";
+  const focus = rows.find(r => r.status === "watch") || rows.find(r => r.status === "unknown");
+  if (focus) return discoveryName(focus) + " · " + label(discoveryStatuses, focus.status);
   return "接口发现 · " + label(discoveryStates, d.state);
+}
+
+function validCount(n) {
+  return Number.isSafeInteger(n) && n >= 0;
+}
+
+function queryCost(stats) {
+  const line = node("div", null, "meta");
+  line.append(node("strong", "查询成本"));
+  for (const [key, title, unit] of [
+    ["queries", "查询", " 次"], ["cache_hits", "缓存命中", " 次"], ["rows", "行数", ""],
+    ["bytes", "数据量", " B"], ["elapsed_ms", "耗时", " ms"], ["failed_queries", "失败", " 次"]
+  ]) {
+    const n = stats[key];
+    const failed = key === "failed_queries" && validCount(n) && n > 0;
+    line.append(node("span", title + " " + (validCount(n) ? n + unit : "—"), failed ? "incomplete" : ""));
+  }
+  return line;
+}
+
+function hasBusinessCodes(r) {
+  return r.policy?.business_enabled ?? (r.business_known != null);
+}
+
+function discoveryEvidence(r, columns) {
+  const policy = r.policy;
+  const sampled = validCount(r.requests) && r.requests > 0;
+  // Slow requests use total traffic. Business failures use only known return codes.
+  function fraction(n, total) {
+    if (!sampled || !validCount(total) || total === 0 || total > r.requests || !validCount(n) || n > total) return null;
+    return n + "/" + total + "（" + streamRate(n, total) + "）";
+  }
+  const evidence = node("div", null, "route-evidence");
+  evidence.append(node("span", "最慢 " + (sampled && validCount(r.max_ms) ? r.max_ms + " ms" : "—")),
+    node("span", "慢请求 " + (fraction(r.slow_requests, r.requests) ?? "—")));
+  if (hasBusinessCodes(r)) {
+    const known = sampled && validCount(r.business_known) && r.business_known <= r.requests;
+    const unknown = known ? r.requests - r.business_known : null;
+    const failures = fraction(r.business_failures, r.business_known);
+    const http200 = failures && validCount(r.business_failed_200) && r.business_failed_200 <= r.business_failures;
+    evidence.append(node("span", "业务失败 " + (failures ?? "—") +
+      (http200 ? " · 其中 HTTP 200 有 " + r.business_failed_200 + " 次" : "")));
+    if (unknown) {
+      evidence.append(node("span", "返回码未知 " + unknown + " 次", "incomplete"));
+      if (failures) evidence.append(node("span", "告警按全部请求计算 " + fraction(r.business_failures, r.requests)));
+    }
+  } else if (policy?.business_enabled === false) {
+    evidence.append(node("span", "业务码检查未启用", "muted"));
+  }
+  const row = node("tr", null, "discovery-evidence");
+  const cell = node("td");
+  row.setAttribute("aria-label", discoveryName(r) + " 的采样证据与阈值");
+  cell.colSpan = columns;
+  cell.append(evidence);
+  if (policy) {
+    const limits = [];
+    function threshold(name, value, unit) {
+      const valid = unit === "%" ? Number.isFinite(value) && value <= 100 : validCount(value);
+      if (valid && value > 0) limits.push(name + " ≥ " + value + unit);
+    }
+    threshold("请求数", policy.min_requests, " 次");
+    threshold("P95", policy.api_p95_ms, " ms");
+    threshold("慢请求", policy.slow_ms, " ms");
+    threshold("慢请求占比", policy.slow_percent, "%");
+    threshold("极慢请求", policy.extreme_ms, " ms");
+    if (policy.business_enabled) threshold("业务失败率", policy.business_percent, "%");
+    if (limits.length) cell.append(node("small", (policy.custom ? "自定义阈值" : "默认阈值") + " · " + limits.join(" · ")));
+  }
+  row.append(cell);
+  return row;
 }
 
 function discoveryRow(r, headers) {
@@ -446,17 +522,16 @@ function discoveryRow(r, headers) {
     row.append(td);
     return td;
   }
-  const count = n => Number.isSafeInteger(n) && n >= 0;
-  const sampled = count(r.requests) && r.requests > 0;
-  const measured = sampled && count(r.p95_ms);
-  const known = ["same_time", "recent", "frozen"].includes(r.baseline_source) && count(r.baseline_ms);
+  const sampled = validCount(r.requests) && r.requests > 0;
+  const measured = sampled && validCount(r.p95_ms);
+  const known = ["same_time", "recent", "frozen"].includes(r.baseline_source) && validCount(r.baseline_ms);
   cell(sampled ? r.requests : "—");
-  const errors = sampled && count(r.errors_5xx) && r.errors_5xx <= r.requests;
+  const errors = sampled && validCount(r.errors_5xx) && r.errors_5xx <= r.requests;
   const http = cell(errors ? r.errors_5xx : "—");
   if (errors) http.append(node("small", streamRate(r.errors_5xx, r.requests)));
   cell(measured ? r.p95_ms + " ms" : "—");
   const base = cell(known ? r.baseline_ms + " ms" : "—");
-  const windows = count(r.baseline_windows) && r.baseline_windows > 0 ? " · " + r.baseline_windows + " 窗" : "";
+  const windows = validCount(r.baseline_windows) && r.baseline_windows > 0 ? " · " + r.baseline_windows + " 窗" : "";
   base.append(node("small", label(baselineSources, r.baseline_source) + windows));
   // Use the reported multiplier for display only. Alert decisions use unrounded values.
   const ratio = measured && known && r.baseline_ms > 0 && Number.isFinite(r.ratio) && r.ratio >= 0;
@@ -466,6 +541,9 @@ function discoveryRow(r, headers) {
   status.append(node("span", label(discoveryStatuses, r.status), "state " + tone));
   if (Array.isArray(r.reasons) && r.reasons.length) {
     status.append(node("small", r.reasons.map(reason => label(discoveryReasons, reason)).join("、")));
+  }
+  if (Object.hasOwn(confidenceLevels, r.confidence)) {
+    status.append(node("small", "样本置信度 " + confidenceLevels[r.confidence]));
   }
   return row;
 }
@@ -478,24 +556,39 @@ function discoveryBlock(d, heading) {
   const meta = node("div", null, "meta");
   if (d.start && d.end) meta.append(node("time", timestamp(d.start) + " 至 " + timestamp(d.end) + " UTC"));
   if (Number.isSafeInteger(d.min_requests) && d.min_requests > 0) {
-    meta.append(node("span", "告警门槛 ≥ " + d.min_requests + " 次请求"));
+    const thresholdLabel = d.watch_count == null ? "告警门槛" : "默认样本门槛";
+    meta.append(node("span", thresholdLabel + " ≥ " + d.min_requests + " 次请求"));
   }
   const rows = discoveredRoutes(d);
   if (d.state === "ready" && Number.isSafeInteger(d.route_count) && d.route_count >= rows.length) {
     meta.append(node("span", "共 " + d.route_count + " 个接口"));
     if (d.route_count > rows.length) meta.append(node("span", "仅展示 " + rows.length + " 个接口，告警优先", "incomplete"));
   }
-  if (d.state === "ready" && Number.isSafeInteger(d.alert_count) && d.alert_count >= 0) {
+  if (d.state === "ready" && validCount(d.alert_count)) {
     meta.append(node("strong", "本窗告警 " + d.alert_count + " 个", d.alert_count > 0 ? "alert" : ""));
   }
+  if (d.state === "ready" && validCount(d.watch_count)) {
+    meta.append(node("strong", "仅观察 " + d.watch_count + " 个", d.watch_count ? "incomplete" : ""));
+  }
   panel.append(title, meta);
+  if (d.query_stats) panel.append(queryCost(d.query_stats));
   const pending = unresolvedIDs(d);
   if (pending.length) {
     const ids = pending.slice(0, 3).join("、") + (pending.length > 3 ? " 等" : "");
     panel.append(node("p", pending.length + " 个接口的先前告警尚未解除，仍需足够证据确认恢复。涉及 " + ids, "missing"));
   }
   if (!rows.length) return panel;
-  const priority = r => r.status === "alert" ? 0 : pending.includes(r.id) ? 1 : 2;
+  const enhanced = r => r.policy || r.confidence || r.max_ms != null || r.slow_requests != null || r.business_known != null;
+  if (rows.some(enhanced)) {
+    let note = "样本置信度按请求数分级（低 < 5，中 5–19，高 ≥ 20），不代表故障概率。仅观察不会触发新告警。— 表示数据不足。";
+    if (rows.some(hasBusinessCodes)) note += "业务失败按已知返回码展示，告警比例按全部请求计算。HTTP 200 也可能业务失败。";
+    panel.append(node("p", note, "meta"));
+  }
+  function priority(r) {
+    if (r.status === "alert") return 0;
+    if (pending.includes(r.id)) return 1;
+    return r.status === "watch" ? 2 : 3;
+  }
   rows.sort((a, b) => priority(a) - priority(b));
   const table = node("table");
   table.setAttribute("aria-label", "接口发现与 P95 基线对比");
@@ -509,7 +602,10 @@ function discoveryBlock(d, heading) {
   }
   head.append(tr);
   const body = node("tbody");
-  for (const r of rows) body.append(discoveryRow(r, headers));
+  for (const r of rows) {
+    body.append(discoveryRow(r, headers));
+    if (enhanced(r)) body.append(discoveryEvidence(r, headers.length));
+  }
   table.append(head, body);
   const list = node("div", null, "discovery-list");
   list.tabIndex = 0;
