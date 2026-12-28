@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- [接口初诊](docs/discovery.md) · 新增 `monitor --discovery-rca`，在独立历史库中保留有限请求摘要，展示异常事实、证据缺口和下一步检查。Opt in to local triage for CRI or VictoriaLogs discovery with a fresh history file. No additional queries or model calls.
+
 ## v0.8.0
 
 **接口自动发现与历史基线 · Automatic route discovery and historical baselines**
