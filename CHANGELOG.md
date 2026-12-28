@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- [接口自动发现与历史基线](docs/discovery.md)。支持单次扫描 CRI、只读查询 VictoriaLogs、按接口排名和控制台对比。Discover routes from CRI or read-only VictoriaLogs queries, compare historical P95 and track alert recovery.
+
 - [多接口半行防抖](docs/cri-follow.md#多接口遇到未写完的末行)：一轮半行保留采集状态，连续两轮才记录共享提醒。补齐后按上一次有效证据判断各接口。Multi-route CRI monitoring now confirms an unfinished line on the second poll and reports it once for the shared log, preserving route alerts and cooldowns.
 
 ## v0.7.0

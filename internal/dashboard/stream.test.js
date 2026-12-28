@@ -306,3 +306,92 @@ test("switching to legacy journals removes CRI-only columns and keeps Nginx samp
   assert.equal(getElementById("trend").hidden, true);
   assert.equal(getElementById("plot").children.length, 0);
 });
+
+const discovered = {
+  id: "route-1", method: "GET", template: "/orders/:id", requests: 50, p95_ms: 160, errors_5xx: 0,
+  baseline_source: "recent", baseline_ms: 100, baseline_windows: 4, ratio: 1.6, status: "ok", reasons: []
+};
+const anomaly = {
+  ...discovered, id: "route-2", method: "POST", template: "/pay", requests: 100, errors_5xx: 3, p95_ms: 250,
+  baseline_source: "same_time", baseline_windows: 6, ratio: 2.5, status: "alert",
+  reasons: ["relative_p95", "absolute_p95", "http_5xx"]
+};
+const discovery = {
+  state: "ready", source: "cri", min_requests: 20, start: point(0).end, end: point(5).end,
+  routes: [discovered, anomaly], route_count: 9, alert_count: 1
+};
+
+test("discovery prioritizes anomalies and reports truncation, both baselines and reasons", () => {
+  dashboard.showLatest({discovery, stream});
+  dashboard.showDetail({discovery});
+  for (const id of ["stream", "detail"]) {
+    const panel = getElementById(id).querySelectorAll(".discovery")[0];
+    const text = panel.textContent;
+    assert.match(text, /接口发现 · CRI 已采样.*00:00:00.*00:05:00.*门槛 ≥ 20 次请求.*共 9 个接口.*仅展示 2 个接口.*告警 1 个/);
+    assert.match(text, /POST \/pay route-2 100 3 3.00% 250 ms 100 ms 过去 7 天同时段 · 6 窗 2.50× 告警/);
+    assert.match(text, /P95 较基线升高、P95 达到绝对阈值、HTTP 5xx 占比超标.*GET \/orders\/:id route-1 50 0 0.00% 160 ms 100 ms 前 7 个固定窗口 · 4 窗 1.60× 正常/);
+    const table = panel.querySelectorAll(".discovery-list")[0].children[0];
+    const [head, body] = table.children;
+    assert.deepEqual(body.children[0].children.slice(1).map(c => c.dataset.label),
+      head.children[0].children.slice(1).map(c => c.textContent));
+  }
+  assert.equal(discovery.routes[0], discovered);
+  assert.match(getElementById("stream").textContent, /CRI 增量监控/);
+  assert.doesNotMatch(getElementById("detail").textContent, /没有可用的采样/);
+  dashboard.showLatest({stream});
+  dashboard.showDetail({});
+  for (const id of ["stream", "detail"]) assert.doesNotMatch(getElementById(id).textContent, /接口发现|route-2/);
+});
+
+test("discovery preserves observed zeroes and never divides by zero or invents missing values", () => {
+  const raw = "<img src=x onerror=alert(1)>";
+  const routes = [
+    {...discovered, template: raw, p95_ms: 0, baseline_ms: 0, ratio: undefined},
+    {...discovered, template: undefined, requests: 0, p95_ms: 0, errors_5xx: 0,
+      status: "low_volume", baseline_source: "learning", baseline_ms: null, baseline_windows: 0},
+    {...discovered, id: "route-3", template: undefined, requests: 20, p95_ms: null, errors_5xx: 21,
+      status: "learning", baseline_source: "learning", baseline_ms: undefined, baseline_windows: 0}
+  ];
+  dashboard.showLatest({discovery: {...discovery, source: "victorialogs", routes, route_count: 3, alert_count: 0}});
+  const text = getElementById("stream").textContent;
+  assert.ok(text.includes("GET " + raw));
+  assert.match(text, /VictoriaLogs.*共 3 个接口.*告警 0 个.*50 0 0.00% 0 ms 0 ms 前 7 个固定窗口 · 4 窗 — 正常/);
+  assert.match(text, /GET route-1 — — — — 基线学习中 — 样本不足.*GET route-3 20 — — — 基线学习中 — 学习中/);
+  assert.doesNotMatch(text, /仅展示|×|NaN|undefined|Infinity/);
+});
+
+test("an open relative alert shows the original baseline without a fictitious window count", () => {
+  const frozen = {...anomaly, baseline_source: "frozen", baseline_windows: 0, reasons: ["relative_p95"]};
+  dashboard.showLatest({discovery: {...discovery, route_count: 1, routes: [frozen]}});
+  const text = getElementById("stream").textContent;
+  assert.match(text, /250 ms 100 ms 触发告警时的基线 2.50× 告警 P95 较基线升高/);
+  assert.doesNotMatch(text, /0 窗/);
+});
+
+test("discovery distinguishes every incomplete state and bounds prior alert IDs even without new samples", () => {
+  const unresolved = Array.from({length: 512}, (_, i) => "prior-" + i);
+  for (const [state, message] of Object.entries({
+    empty: "窗口内未见请求", partial: "数据不完整", catching_up: "正在追平",
+    history_gap: "历史可能不完整", unavailable: "数据不可用", capacity: "已达容量上限"
+  })) {
+    const record = {service: "api", id: "event-2", status: "incomplete",
+      discovery: {source: "cri", state, routes: state === "partial" ? [discovered] : null,
+        route_count: 0, alert_count: 0, unresolved}};
+    dashboard.showLatest(record);
+    const text = getElementById("stream").textContent;
+    assert.ok(text.includes(message));
+    assert.match(text, /512 个接口的先前告警尚未解除.*prior-0、prior-1、prior-2 等/);
+    assert.doesNotMatch(text, /prior-3|告警 0 个|正常|已恢复|0 ms|0%/);
+    assert.deepEqual(historyHints(record), ["512 个接口的先前告警待确认"]);
+    assert.deepEqual(historyHints(record, "PRIOR-511"), ["prior-511 · 先前告警待确认"]);
+  }
+});
+
+test("discovery history searches method, template and ID with route-scoped alert status", () => {
+  const record = {service: "api", id: "event-3", status: "alert", discovery};
+  assert.deepEqual(historyHints(record), ["POST /pay · 告警"]);
+  assert.deepEqual(historyHints(record, "GET /ORDERS"), ["GET /orders/:id · 正常"]);
+  assert.equal(dashboard.matchesEvent(record, "route-1", "alert"), false);
+  assert.equal(dashboard.matchesEvent(record, "route-2", "alert"), true);
+  assert.equal(dashboard.matchesEvent(record, "missing", ""), false);
+});

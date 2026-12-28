@@ -16,9 +16,11 @@ import (
 
 	"github.com/sky-bai/opsagent/pkg/nginxlog"
 	"github.com/sky-bai/opsagent/pkg/notify"
+	"github.com/sky-bai/opsagent/pkg/outcomes"
 )
 
 type monitorConfig struct {
+	vl                                  victoriaInput
 	stream                              streamConfig
 	ranking                             *nginxlog.RouteRanking
 	rankMin, rankLimit                  int
@@ -46,6 +48,7 @@ func parseMonitor(ctx context.Context, args []string, out io.Writer) (monitorCon
 	live := fs.Bool("live", false, "允许读取已授权的实例或固定日志导出")
 	singleString(fs, &c.cri, "cri-file", "单服务 CRI 文件，默认固定导出，不能与其他日志源同用")
 	c.stream.bind(fs)
+	c.vl.bind(fs)
 	singleString(fs, &c.method, "method", "CRI 请求方法（精确匹配）")
 	singleString(fs, &c.service, "service", "非敏感服务标签，通知会包含此标签")
 	sources := fs.String("sources", "", "逗号分隔 mysql,redis,rabbitmq,aliyun")
@@ -74,6 +77,9 @@ func parseMonitor(ctx context.Context, args []string, out io.Writer) (monitorCon
 		return c, err
 	}
 	usage := errors.New("监控参数不匹配，请用 monitor --demo --once 或查看 monitor -h")
+	if err := c.configureVictoria(fs); err != nil {
+		return c, err
+	}
 	if err := c.configureStream(fs); err != nil {
 		return c, err
 	}
@@ -98,13 +104,13 @@ func parseMonitor(ctx context.Context, args []string, out io.Writer) (monitorCon
 			c.maxOutput = 4096
 		}
 	}
-	if c.apiP95MS != 0 && c.nginx == "" && c.cri == "" || c.demo == *live || c.every < 5*time.Second || c.every > 24*time.Hour || c.cooldown < time.Minute || c.cooldown > 24*time.Hour ||
+	if c.apiP95MS != 0 && c.nginx == "" && c.cri == "" && !c.vl.enabled || c.demo == *live || c.every < 5*time.Second || c.every > 24*time.Hour || c.cooldown < time.Minute || c.cooldown > 24*time.Hour ||
 		c.window < time.Minute || c.window > 24*time.Hour || c.window%time.Minute != 0 ||
 		(hasFlag(fs, "dashboard") && (c.port < 1 || c.port > 65535 || c.once)) || hasFlag(fs, "history") && c.history == "" ||
 		c.maxOutput == 0 || !c.validRankConfig() || (!c.ai && hasFlag(fs, "ai-budget", "ai-provider", "ai-max-output-tokens")) {
 		return c, usage
 	}
-	if c.criMessage != "" && (c.cri == "" || c.outcomes.config != "") {
+	if c.criMessage != "" && !c.vl.enabled && (c.cri == "" || c.outcomes.config != "") {
 		return c, usage
 	}
 	if c.demo {
@@ -120,7 +126,7 @@ func parseMonitor(ctx context.Context, args []string, out io.Writer) (monitorCon
 		c.method != "" && c.cri == "" ||
 		c.route != "" && c.cri == "" && c.nginx == "" ||
 		c.outcomes.config != "" && c.outcomes.log == "" && c.cri == "" ||
-		hasFlag(fs, "window") && c.cri == "" && c.nginx == "" && c.app == "" && c.outcomes.log == "" {
+		hasFlag(fs, "window") && !c.vl.enabled && c.cri == "" && c.nginx == "" && c.app == "" && c.outcomes.log == "" {
 		return c, usage
 	}
 	if *sources != "" {
@@ -146,8 +152,14 @@ func parseMonitor(ctx context.Context, args []string, out io.Writer) (monitorCon
 			return c, err
 		}
 	}
-	if c.cri != "" {
-		if c.stream.follow {
+	if c.vl.enabled {
+		c.sources = append(c.sources, "victorialogs")
+	} else if c.cri != "" {
+		if c.stream.discover {
+			if err := outcomes.ScanCRIRequests(ctx, strings.NewReader(""), c.service, c.criMessage, func(outcomes.CRIRequestSample) error { return nil }); err != nil {
+				return c, err
+			}
+		} else if c.stream.follow {
 			for _, opts := range c.batchOptions() {
 				if err := opts.Validate(); err != nil {
 					return c, err
@@ -194,7 +206,9 @@ func (reg *Registry) monitorCLI(ctx context.Context, args []string, out io.Write
 		// route was monitored. Ranking options only affect local display.
 		scope += fmt.Sprintf("/nginx=%x", sha256.Sum256([]byte(c.route+"\x00"+c.window.String())))
 	}
-	if c.cri != "" {
+	if c.vl.enabled {
+		scope += c.victoriaScope()
+	} else if c.cri != "" {
 		scope += c.criScope() + c.stream.scope(c.cri)
 	}
 	if c.apiP95MS != 0 {
@@ -250,6 +264,9 @@ func (m *monitor) run(ctx context.Context, out io.Writer) error {
 }
 
 func (m *monitor) checkRound(ctx context.Context, round int) (incident, error) {
+	if m.cfg.stream.discover {
+		return m.discoveryRound(ctx, time.Now().UTC())
+	}
 	if !m.cfg.stream.follow {
 		samples, missing := m.collect(ctx, round)
 		return m.evaluate(ctx, time.Now().UTC(), samples, missing)

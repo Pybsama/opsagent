@@ -16,16 +16,19 @@ import (
 )
 
 type streamConfig struct {
-	minRequests          int
-	routes               []streamRoute
-	follow               bool
-	prefix, order        string
-	maxBytes, maxBatches int
+	discover, showTemplates bool
+	minRequests             int
+	routes                  []streamRoute
+	follow                  bool
+	prefix, order           string
+	maxBytes, maxBatches    int
 }
 
 func (s *streamConfig) bind(fs *flag.FlagSet) {
+	fs.BoolVar(&s.discover, "cri-discover", false, "自动发现接口，按完整时间窗比较历史 P95，默认至少 20 条请求")
+	fs.BoolVar(&s.showTemplates, "cri-show-templates", false, "仅用于已确认无敏感信息的路径，允许发现模式在本地显示和保存归一化模板")
 	fs.BoolVar(&s.follow, "cri-follow", false, "增量监控 CRI 路由，检查点与分钟统计保存到 --history，默认每 5 秒读取")
-	fs.IntVar(&s.minRequests, "cri-min-requests", 1, "每个滚动窗口评估 P95 告警与恢复所需的最少匹配请求数，1 至 20000000，不影响 5xx 或业务失败告警")
+	fs.IntVar(&s.minRequests, "cri-min-requests", 1, "每个滚动窗口评估 P95 告警与恢复所需的最少匹配请求数，1 至 20000000，指定路由时不影响 5xx 或业务失败告警，发现模式也限制 5xx")
 	fs.Func("cri-routes", "同一日志的 2 至 8 个接口，例如 'checkout=POST /checkout,pay=POST /pay'，仅非敏感别名会写入报告", s.setRoutes)
 	singleString(fs, &s.prefix, "archive-prefix", "增量监控的同目录归档前缀，后接正整数")
 	singleString(fs, &s.order, "archive-order", "归档从旧到新的编号方向 asc 或 desc，默认 asc")
@@ -36,6 +39,22 @@ func (s *streamConfig) bind(fs *flag.FlagSet) {
 func (c *monitorConfig) configureStream(fs *flag.FlagSet) error {
 	s := &c.stream
 	usage := errors.New("--cri-follow 需要 --live、--cri-file、--history、--archive-prefix、--api-p95-ms 和路由（--method 配合 --route，或 --cri-routes），请检查增量参数")
+	if s.discover {
+		if !s.follow && !c.vl.enabled || hasFlag(fs, "method", "route", "cri-routes", "outcome-map", "ai") || c.window < 5*time.Minute || c.window > time.Hour || time.Hour%c.window != 0 || c.window%time.Minute != 0 {
+			return errors.New("--cri-discover 需要 --cri-follow 或 --victorialogs、5 至 60 分钟且整除一小时的窗口，不指定路由、业务映射或 AI")
+		}
+		if !hasFlag(fs, "cri-min-requests") {
+			s.minRequests = 20
+		}
+	} else if s.showTemplates {
+		return errors.New("--cri-show-templates 仅适用于 --cri-discover")
+	}
+	if s.minRequests < 1 || s.minRequests > 20_000_000 {
+		return errors.New("--cri-min-requests 必须在 1 至 20000000 之间")
+	}
+	if c.vl.enabled {
+		return nil
+	}
 	if !s.follow {
 		if hasFlag(fs, "cri-min-requests", "cri-routes", "archive-prefix", "archive-order", "max-bytes", "max-batches") {
 			return usage
@@ -45,17 +64,14 @@ func (c *monitorConfig) configureStream(fs *flag.FlagSet) error {
 	if s.order == "" {
 		s.order = "asc"
 	}
-	if s.minRequests < 1 || s.minRequests > 20_000_000 {
-		return errors.New("--cri-min-requests 必须在 1 至 20000000 之间")
-	}
-	if len(s.routes) == 0 {
+	if len(s.routes) == 0 && !s.discover {
 		if c.method == "" || c.route == "" {
 			return usage
 		}
 	} else if hasFlag(fs, "method", "route") {
 		return usage
 	}
-	if c.demo || c.cri == "" || c.history == "" || c.apiP95MS == 0 ||
+	if c.demo || c.cri == "" || c.history == "" || (!s.discover && c.apiP95MS == 0) ||
 		!logcursor.ValidArchivePrefix(s.prefix) || s.order != "asc" && s.order != "desc" ||
 		s.maxBytes < 1 || s.maxBytes > 8<<20 || s.maxBatches < 1 || s.maxBatches > maxTailBatches ||
 		hasFlag(fs, "sources") {
@@ -123,29 +139,36 @@ func (m *monitor) streamRound(ctx context.Context, end time.Time) ([]sourceSampl
 
 // All routes share this one reader, transaction boundary and catch-up budget.
 func (m *monitor) readStream(ctx context.Context, end time.Time) (*streamStore, streamView) {
+	c := m.cfg
+	store := &streamStore{db: m.journal.db}
+	opts := c.batchOptions()
+	if len(c.stream.routes) > 0 {
+		store.windows = make([]outcomes.CRIWindow, len(c.stream.routes))
+	}
+	v := m.consumeStream(ctx, store, func(reader *bytes.Reader) error {
+		if len(store.windows) > 0 {
+			return outcomes.AddCRIRoutes(ctx, reader, opts, store.windows, end, c.window)
+		}
+		return store.window.Add(ctx, reader, opts[0], end, c.window)
+	})
+	return store, v
+}
+
+func (m *monitor) consumeStream(ctx context.Context, store logcursor.LedgerStore, add func(*bytes.Reader) error) streamView {
 	c, cfg := m.cfg, m.cfg.stream
 	v := streamView{State: "unavailable", WindowMinutes: int(c.window / time.Minute), ThresholdMS: c.apiP95MS}
 	if cfg.minRequests > 1 {
 		v.MinRequests = cfg.minRequests
 	}
-	store := &streamStore{db: m.journal.db}
 	cursor := logcursor.Options{
 		Path: c.cri, MaxBytes: cfg.maxBytes, Scope: c.criScope() + c.outcomes.scope,
 		ArchivePrefix: cfg.prefix, ArchiveOrder: cfg.order, Session: &m.session, Store: store,
-	}
-	opts := c.batchOptions()
-	if len(cfg.routes) > 0 {
-		store.windows = make([]outcomes.CRIWindow, len(cfg.routes))
 	}
 	for i := 0; i < cfg.maxBatches; i++ {
 		var batch logcursor.Batch
 		err := logcursor.Consume(ctx, cursor, func(b logcursor.Batch) error {
 			batch = b
-			reader := bytes.NewReader(b.Data)
-			if len(store.windows) > 0 {
-				return outcomes.AddCRIRoutes(ctx, reader, opts, store.windows, end, c.window)
-			}
-			return store.window.Add(ctx, reader, opts[0], end, c.window)
+			return add(bytes.NewReader(b.Data))
 		})
 		// Truncation can be visible even when the replacement is malformed.
 		// Record that observation without committing the invalid batch.
@@ -153,7 +176,7 @@ func (m *monitor) readStream(ctx context.Context, end time.Time) (*streamStore, 
 			v.HistoryGap, v.GapReason = true, batch.HistoryGap
 		}
 		if err != nil {
-			return store, v
+			return v
 		}
 		v.BacklogBytes, v.PendingFiles = batch.SnapshotBytes-batch.End, batch.PendingFiles
 		if batch.More || batch.PendingFiles > 0 {
@@ -161,16 +184,16 @@ func (m *monitor) readStream(ctx context.Context, end time.Time) (*streamStore, 
 				continue
 			}
 			v.State = "catching_up"
-			return store, v
+			return v
 		}
 		if batch.Partial {
 			v.State = "partial"
-			return store, v
+			return v
 		}
 		break
 	}
 	v.State = "ready"
-	return store, v
+	return v
 }
 
 func (c monitorConfig) streamSample(end time.Time, window *outcomes.CRIWindow, view streamView) ([]sourceSample, []string, *streamView) {

@@ -14,7 +14,7 @@ import (
 )
 
 func bindCRIMessage(fs *flag.FlagSet, dst *string) {
-	singleString(fs, dst, "cri-request-message", "仅 CRI 混合日志，精确匹配顶层 message，需指定 --method 和字面路径 --route，duration 单位为毫秒")
+	singleString(fs, dst, "cri-request-message", "仅 CRI 混合日志，精确匹配顶层 message，指定路由或使用自动发现，duration 单位为毫秒")
 }
 
 // Keep existing history and checkpoint bindings unchanged for the default schema.
@@ -89,6 +89,9 @@ func (c monitorConfig) criOptions(end time.Time) outcomes.CRIOptions {
 }
 
 func (c monitorConfig) criScope() string {
+	if c.stream.discover {
+		return fmt.Sprintf("/discovery-v1=%x", sha256.Sum256([]byte(fmt.Sprint(c.window, "/", c.stream.showTemplates, criMessageScope(c.criMessage)))))
+	}
 	if len(c.stream.routes) > 0 {
 		return fmt.Sprintf("/cri-multi-v1=%x", sha256.Sum256([]byte(c.stream.routeKey()+"\x00"+c.window.String()+criMessageScope(c.criMessage))))
 	}
