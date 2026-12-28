@@ -27,6 +27,7 @@ type monitor struct {
 }
 
 type incident struct {
+	Discovery    *discoveryReport    `json:"discovery,omitempty"`
 	CRITailEvent string              `json:"cri_tail_event,omitempty"`
 	CRIRoutes    []incident          `json:"cri_routes,omitempty"`
 	RouteLabel   string              `json:"route_label,omitempty"`

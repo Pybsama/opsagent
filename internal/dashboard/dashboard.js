@@ -13,7 +13,8 @@ let selectedID;
 
 const sources = {
   mysql: "MySQL", redis: "Redis", rabbitmq: "RabbitMQ", aliyun: "阿里云",
-  api: "API", db: "连接池", sql: "慢 SQL", host: "主机", logs: "应用日志", network: "网络"
+  api: "API", db: "连接池", sql: "慢 SQL", host: "主机", logs: "应用日志", network: "网络",
+  cri: "CRI", victorialogs: "VictoriaLogs", discovery: "接口发现"
 };
 const metrics = {
   oldest_trx_ms: "最老活跃事务时长", lock_waiters: "等锁事务数", max_lock_wait_ms: "最长锁等待",
@@ -392,11 +393,139 @@ function routePanels(record, routes, heading, previous) {
   return group;
 }
 
+const discoveryStates = {
+  ready: "已采样", empty: "窗口内未见请求", partial: "数据不完整", catching_up: "正在追平",
+  history_gap: "历史可能不完整", unavailable: "数据不可用", capacity: "已达容量上限"
+};
+const discoveryStatuses = {alert: "告警", ok: "正常", learning: "学习中", low_volume: "样本不足"};
+const baselineSources = {
+  same_time: "过去 7 天同时段", recent: "前 7 个固定窗口", learning: "基线学习中", frozen: "触发告警时的基线"
+};
+const discoveryReasons = {
+  relative_p95: "P95 较基线升高", absolute_p95: "P95 达到绝对阈值", http_5xx: "HTTP 5xx 占比超标"
+};
+
+function discoveredRoutes(d) {
+  return d?.state === "ready" && Array.isArray(d.routes) ? d.routes.filter(r => typeof r?.id === "string" && r.id) : [];
+}
+
+function unresolvedIDs(d) {
+  return Array.isArray(d?.unresolved) ? d.unresolved.filter(id => typeof id === "string" && id) : [];
+}
+
+function discoveryName(r) {
+  return [r.method, r.template || r.id].filter(Boolean).join(" ");
+}
+
+function discoveryMatch(r, term) {
+  return discoveryName(r).toLowerCase().includes(term) || r.id.toLowerCase().includes(term);
+}
+
+function discoveryHint(d, term, status) {
+  const rows = discoveredRoutes(d);
+  const pending = unresolvedIDs(d);
+  const match = term && rows.find(r => discoveryMatch(r, term) && (!status || r.status === status));
+  if (match) return discoveryName(match) + " · " + label(discoveryStatuses, match.status);
+  const id = term && pending.find(id => id.toLowerCase().includes(term));
+  if (id) return id + " · 先前告警待确认";
+  const alert = rows.find(r => r.status === "alert");
+  if (alert) return discoveryName(alert) + " · 告警";
+  if (pending.length) return pending.length + " 个接口的先前告警待确认";
+  return "接口发现 · " + label(discoveryStates, d.state);
+}
+
+function discoveryRow(r, headers) {
+  const row = node("tr");
+  const name = node("th", discoveryName(r));
+  name.scope = "row";
+  if (r.template) name.append(node("small", r.id));
+  row.append(name);
+  function cell(value) {
+    const td = node("td", value);
+    td.dataset.label = headers[row.children.length];
+    row.append(td);
+    return td;
+  }
+  const count = n => Number.isSafeInteger(n) && n >= 0;
+  const sampled = count(r.requests) && r.requests > 0;
+  const measured = sampled && count(r.p95_ms);
+  const known = ["same_time", "recent", "frozen"].includes(r.baseline_source) && count(r.baseline_ms);
+  cell(sampled ? r.requests : "—");
+  const errors = sampled && count(r.errors_5xx) && r.errors_5xx <= r.requests;
+  const http = cell(errors ? r.errors_5xx : "—");
+  if (errors) http.append(node("small", streamRate(r.errors_5xx, r.requests)));
+  cell(measured ? r.p95_ms + " ms" : "—");
+  const base = cell(known ? r.baseline_ms + " ms" : "—");
+  const windows = count(r.baseline_windows) && r.baseline_windows > 0 ? " · " + r.baseline_windows + " 窗" : "";
+  base.append(node("small", label(baselineSources, r.baseline_source) + windows));
+  // Use the reported multiplier for display only. Alert decisions use unrounded values.
+  const ratio = measured && known && r.baseline_ms > 0 && Number.isFinite(r.ratio) && r.ratio >= 0;
+  cell(ratio ? (r.ratio === 0 && r.p95_ms > 0 ? "<0.01" : r.ratio.toFixed(2)) + "×" : "—");
+  const status = cell();
+  const tone = ["alert", "ok"].includes(r.status) ? r.status : "incomplete";
+  status.append(node("span", label(discoveryStatuses, r.status), "state " + tone));
+  if (Array.isArray(r.reasons) && r.reasons.length) {
+    status.append(node("small", r.reasons.map(reason => label(discoveryReasons, reason)).join("、")));
+  }
+  return row;
+}
+
+function discoveryBlock(d, heading) {
+  const panel = node("section", null, "discovery");
+  const title = node("div", null, "line");
+  title.append(node(heading, "接口发现 · " + label(sources, d.source)),
+    node("span", label(discoveryStates, d.state), d.state === "ready" ? "muted" : "incomplete"));
+  const meta = node("div", null, "meta");
+  if (d.start && d.end) meta.append(node("time", timestamp(d.start) + " 至 " + timestamp(d.end) + " UTC"));
+  if (Number.isSafeInteger(d.min_requests) && d.min_requests > 0) {
+    meta.append(node("span", "告警门槛 ≥ " + d.min_requests + " 次请求"));
+  }
+  const rows = discoveredRoutes(d);
+  if (d.state === "ready" && Number.isSafeInteger(d.route_count) && d.route_count >= rows.length) {
+    meta.append(node("span", "共 " + d.route_count + " 个接口"));
+    if (d.route_count > rows.length) meta.append(node("span", "仅展示 " + rows.length + " 个接口，告警优先", "incomplete"));
+  }
+  if (d.state === "ready" && Number.isSafeInteger(d.alert_count) && d.alert_count >= 0) {
+    meta.append(node("strong", "本窗告警 " + d.alert_count + " 个", d.alert_count > 0 ? "alert" : ""));
+  }
+  panel.append(title, meta);
+  const pending = unresolvedIDs(d);
+  if (pending.length) {
+    const ids = pending.slice(0, 3).join("、") + (pending.length > 3 ? " 等" : "");
+    panel.append(node("p", pending.length + " 个接口的先前告警尚未解除，仍需足够证据确认恢复。涉及 " + ids, "missing"));
+  }
+  if (!rows.length) return panel;
+  const priority = r => r.status === "alert" ? 0 : pending.includes(r.id) ? 1 : 2;
+  rows.sort((a, b) => priority(a) - priority(b));
+  const table = node("table");
+  table.setAttribute("aria-label", "接口发现与 P95 基线对比");
+  const headers = ["接口", "请求数", "HTTP 5xx", "当前 P95", "基线 P95", "倍数", "状态与原因"];
+  const head = node("thead");
+  const tr = node("tr");
+  for (const header of headers) {
+    const th = node("th", header);
+    th.scope = "col";
+    tr.append(th);
+  }
+  head.append(tr);
+  const body = node("tbody");
+  for (const r of rows) body.append(discoveryRow(r, headers));
+  table.append(head, body);
+  const list = node("div", null, "discovery-list");
+  list.tabIndex = 0;
+  list.setAttribute("role", "region");
+  list.setAttribute("aria-label", "接口列表，告警优先");
+  list.append(table);
+  panel.append(list);
+  return panel;
+}
+
 function showLatest(latest) {
   const bar = byID("latest");
   const summary = bar.querySelector("summary");
   const evidence = byID("evidence");
   const stream = byID("stream");
+  const offset = stream.querySelector(".discovery-list")?.scrollTop;
   const routes = routesOf(latest);
   if (routes.length) {
     const active = document.activeElement?.closest("#stream .cri-route")?.dataset.route;
@@ -408,6 +537,13 @@ function showLatest(latest) {
     }
   } else if (latest?.stream) stream.replaceChildren(streamBlock(latest.stream, "h2"));
   else stream.replaceChildren();
+  if (latest?.discovery) {
+    stream.append(discoveryBlock(latest.discovery, "h2"));
+    if (offset) {
+      const list = stream.querySelector(".discovery-list");
+      if (list) list.scrollTop = offset;
+    }
+  }
   bar.hidden = !latest;
   summary.replaceChildren();
   evidence.replaceChildren();
@@ -419,7 +555,8 @@ function showLatest(latest) {
     for (const route of routes) {
       evidence.append(node("strong", routeName(route)), sampleBlock(route.samples || []));
     }
-  } else evidence.append(sampleBlock(latest.samples || []));
+  } else if (!latest.discovery || latest.samples?.length) evidence.append(sampleBlock(latest.samples || []));
+  else if (!evidence.children.length) evidence.append(node("p", "本轮接口采样见下方的接口发现。", "muted"));
 }
 
 function showSignals(container, record) {
@@ -537,6 +674,7 @@ function showDetail(record) {
   const routes = routesOf(record);
   if (routes.length) detail.append(routePanels(record, routes, "h3"));
   else if (record.stream) detail.append(streamBlock(record.stream, "h3"));
+  if (record.discovery) detail.append(discoveryBlock(record.discovery, "h3"));
   if (record.ai) {
     const ranking = node("section", null, "ranking");
     ranking.append(node("h3", "AI 排查顺序"), node("p", "优先核实　" + record.ai.hypothesis));
@@ -547,8 +685,9 @@ function showDetail(record) {
     if (record.usage) ranking.append(node("small", "模型用量　" + record.usage.total_tokens + " 个词元"));
     detail.append(ranking);
   }
-  if (!routes.length || record.findings?.length) detail.append(findingBlock("规则分析", record.findings || []));
-  if (!routes.length || record.samples?.length) detail.append(sampleBlock(record.samples || []));
+  const legacy = !routes.length && !record.discovery;
+  if (legacy || record.findings?.length) detail.append(findingBlock("规则分析", record.findings || []));
+  if (legacy || record.samples?.length) detail.append(sampleBlock(record.samples || []));
   const back = node("button", "返回事件列表");
   back.addEventListener("click", () => events.querySelector('[aria-current="true"]').focus());
   detail.append(back);
@@ -557,6 +696,9 @@ function showDetail(record) {
 function matchesEvent(row, term, status) {
   const general = [row.service, row.id].some(text => text.toLowerCase().includes(term));
   if (general && (!status || row.status === status)) return true;
+  if (discoveredRoutes(row.discovery).some(r => (!status || r.status === status ||
+      (status === "recovered" && row.status === status)) && (general || discoveryMatch(r, term)))) return true;
+  if ((!status || row.status === status) && unresolvedIDs(row.discovery).some(id => id.toLowerCase().includes(term))) return true;
   return routesOf(row).some(route => (!status || route.status === status) &&
     (general || routeName(route).toLowerCase().includes(term)));
 }
@@ -591,6 +733,7 @@ function render() {
     const routes = routesOf(row);
     const tail = tailHint(row);
     if (tail) button.append(node("span", tail, "hint"));
+    if (row.discovery) button.append(node("span", discoveryHint(row.discovery, term, statusFilter.value), "hint"));
     // A shared event can coincide with a real route change. Keep both visible.
     const candidates = tail ? routes.filter(r => r.changed) : routes;
     if (candidates.length) {
@@ -644,7 +787,8 @@ async function load(background = false) {
     }
     if (selectedID === historyRows[0]?.id) selectedID = undefined;
     historyRows = data.incidents;
-    const searchHint = historyRows.some(row => routesOf(row).length) ? "搜索服务、接口别名或事件 ID" : "搜索服务或事件 ID";
+    const searchHint = historyRows.some(row => row.discovery) ? "搜索服务、接口或 ID" :
+      historyRows.some(row => routesOf(row).length) ? "搜索服务、接口别名或事件 ID" : "搜索服务或事件 ID";
     query.placeholder = searchHint;
     query.setAttribute("aria-label", searchHint);
     const filter = source.value;
@@ -675,7 +819,7 @@ reset.addEventListener("click", () => {
 });
 refresh.addEventListener("click", () => load());
 setInterval(() => {
-  if (!document.hidden && !events.contains(document.activeElement) && !document.activeElement?.closest("#detail .cri-route") &&
+  if (!document.hidden && !events.contains(document.activeElement) && !document.activeElement?.closest("#detail .cri-route, .discovery-list") &&
       (minuteMode || !document.activeElement?.closest("#trend"))) load(true);
 }, 5000);
 load();

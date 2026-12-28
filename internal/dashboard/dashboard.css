@@ -112,6 +112,46 @@ details[open] .toggle::after { transform: rotate(225deg); margin-bottom: -1px; }
 .triage dt { color: var(--mint); font-weight: 600; }
 .stream .triage dd { display: block; font: 15px/1.6 var(--sans); }
 
+.discovery { container-type: inline-size; margin-top: 18px; }
+.discovery .line { flex-wrap: wrap; }
+.discovery h2, .discovery h3 { font-size: 18px; margin: 0; }
+.discovery-list {
+  margin-top: 12px;
+  max-height: 56vh;
+  overflow: auto;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.discovery table { width: 100%; table-layout: fixed; border-spacing: 0; font-size: 14px; }
+.discovery thead { position: sticky; top: 0; background: var(--bg); color: var(--muted); }
+.discovery :is(th, td) { text-align: right; padding: 10px 8px; }
+.discovery tr > :where(:first-child) { width: 22%; text-align: left; }
+.discovery tr > :where(:nth-child(5)) { width: 21%; }
+.discovery tr > :where(:last-child) { width: 17%; text-align: left; padding-left: 14px; }
+.discovery tbody :is(th, td) { border-top: 1px solid var(--line); font-family: var(--mono); }
+.discovery tbody tr:hover { background: #192f41; }
+.discovery tbody td:nth-child(4) { font-weight: 700; }
+.discovery small { display: block; font: 13px/1.5 var(--sans); }
+.discovery .state { font-family: var(--sans); }
+
+@container (max-width: 860px) {
+  .discovery thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  .discovery table, .discovery tbody { display: block; }
+  .discovery tbody tr { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); padding: 10px; gap: 8px; }
+  .discovery tbody tr + tr { border-top: 1px solid var(--line); }
+  .discovery tbody tr > :is(th, td) { border: none; padding: 0; width: auto; text-align: left; grid-column: span 2; }
+  .discovery tbody tr > :first-child, .discovery tbody tr > :last-child { grid-column: 1 / -1; order: -1; }
+  .discovery tbody td:nth-child(2), .discovery tbody td:nth-child(3) { grid-column: span 3; order: 1; }
+  .discovery tbody td:not(:last-child)::before {
+    content: attr(data-label);
+    display: block;
+    color: var(--muted);
+    font: 13px/1.5 var(--sans);
+  }
+  .discovery td:last-child small, .discovery td:nth-child(3) small { display: inline; margin-left: 8px; }
+}
+
 #trend {
   padding: 16px 18px;
   margin-bottom: 20px;

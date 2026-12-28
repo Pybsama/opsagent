@@ -102,6 +102,10 @@ jobs:
         if: matrix.mode == 'checks'
         run: bash scripts/check-replay.sh "$RUNNER_TEMP/opsagent"
 
+      - name: Check offline CRI route discovery and restart
+        if: matrix.mode == 'checks'
+        run: python3 scripts/check-discovery.py "$RUNNER_TEMP/opsagent"
+
       - name: Verify Linux CPU and memory sampling on the runner
         if: matrix.mode == 'checks'
         run: |

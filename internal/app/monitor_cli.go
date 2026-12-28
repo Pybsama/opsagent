@@ -16,6 +16,7 @@ import (
 
 	"github.com/sky-bai/opsagent/pkg/nginxlog"
 	"github.com/sky-bai/opsagent/pkg/notify"
+	"github.com/sky-bai/opsagent/pkg/outcomes"
 )
 
 type monitorConfig struct {
@@ -147,7 +148,11 @@ func parseMonitor(ctx context.Context, args []string, out io.Writer) (monitorCon
 		}
 	}
 	if c.cri != "" {
-		if c.stream.follow {
+		if c.stream.discover {
+			if err := outcomes.ScanCRIRequests(ctx, strings.NewReader(""), c.service, c.criMessage, func(outcomes.CRIRequestSample) error { return nil }); err != nil {
+				return c, err
+			}
+		} else if c.stream.follow {
 			for _, opts := range c.batchOptions() {
 				if err := opts.Validate(); err != nil {
 					return c, err
@@ -250,6 +255,9 @@ func (m *monitor) run(ctx context.Context, out io.Writer) error {
 }
 
 func (m *monitor) checkRound(ctx context.Context, round int) (incident, error) {
+	if m.cfg.stream.discover {
+		return m.discoveryRound(ctx, time.Now().UTC())
+	}
 	if !m.cfg.stream.follow {
 		samples, missing := m.collect(ctx, round)
 		return m.evaluate(ctx, time.Now().UTC(), samples, missing)

@@ -1,0 +1,243 @@
+package app
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"fmt"
+	"maps"
+	"slices"
+	"time"
+
+	"github.com/sky-bai/opsagent/pkg/outcomes"
+	bolt "go.etcd.io/bbolt"
+)
+
+type discoveryReport struct {
+	Source      string         `json:"source"`
+	State       string         `json:"state"`
+	Start       time.Time      `json:"start"`
+	End         time.Time      `json:"end"`
+	MinRequests int            `json:"min_requests"`
+	RouteCount  int            `json:"route_count"`
+	AlertCount  int            `json:"alert_count"`
+	Routes      []discoveryRow `json:"routes"`
+	// A positive value freezes the comparison point while a relative alert
+	// is open. A prolonged incident must not teach itself to be normal.
+	Open       map[string]int `json:"open,omitempty"`
+	Unresolved []string       `json:"unresolved,omitempty"`
+}
+
+func (m *monitor) discoveryRound(ctx context.Context, at time.Time) (incident, error) {
+	m.evaluateMu.Lock()
+	defer m.evaluateMu.Unlock()
+	c := m.cfg
+	end := at.UTC().Truncate(c.window)
+	s := discoveryStore{db: m.journal.db, end: end, width: c.window, show: c.stream.showTemplates}
+	d := &discoveryReport{Source: "cri", Start: end.Add(-c.window), End: end, MinRequests: c.stream.minRequests, Routes: []discoveryRow{}}
+	var last incident
+	if prior := m.journal.snapshot().Incidents; len(prior) > 0 {
+		last = prior[0]
+	}
+	var open map[string]int
+	if last.Discovery != nil {
+		open = last.Discovery.Open
+	}
+	v := m.consumeStream(ctx, &s, func(reader *bytes.Reader) error {
+		return outcomes.ScanCRIRequests(ctx, reader, c.service, c.criMessage, s.visit)
+	})
+	d.State = v.State
+	if v.HistoryGap || last.Discovery != nil && last.Discovery.State == "history_gap" {
+		d.State = "history_gap"
+	}
+	if d.State == "ready" {
+		if err := s.build(d, c.apiP95MS, open); err != nil {
+			return incident{}, err
+		}
+	}
+	if d.State != "ready" {
+		d.Open = open
+		for id := range open {
+			d.Unresolved = append(d.Unresolved, id)
+		}
+		slices.Sort(d.Unresolved)
+	}
+	if err := ctx.Err(); err != nil {
+		return incident{}, err
+	}
+	e, err := m.discoveryTransition(ctx, at, d, last)
+	if err != nil {
+		return e, err
+	}
+	return e, m.journal.record(e)
+}
+
+func (s *discoveryStore) build(d *discoveryReport, absolute int, prior map[string]int) error {
+	return s.db.View(func(tx *bolt.Tx) error {
+		b := tx.Bucket([]byte(discoveryBucket))
+		current, err := loadSlot(b, d.Start.Unix())
+		if err != nil {
+			return err
+		}
+		if current == nil || !current.Capacity && len(current.Routes) == 0 {
+			d.State = "empty"
+			return nil
+		}
+		if current.Capacity {
+			d.State = "capacity"
+			return nil
+		}
+		history := func(step time.Duration) (map[string][]discoverySample, error) {
+			out := make(map[string][]discoverySample)
+			for i := 1; i <= discoveryDays; i++ {
+				slot, err := loadSlot(b, d.Start.Add(-time.Duration(i)*step).Unix())
+				if err != nil {
+					return nil, err
+				}
+				if slot == nil || slot.Capacity {
+					continue
+				}
+				for id, h := range slot.Routes {
+					if current.Routes[id] != nil {
+						out[id] = append(out[id], h.sample())
+					}
+				}
+			}
+			return out, nil
+		}
+		days, err := history(24 * time.Hour)
+		if err != nil {
+			return err
+		}
+		recent, err := history(s.width)
+		if err != nil {
+			return err
+		}
+		open := make(map[string]int)
+		rows := make([]discoveryRow, 0, len(current.Routes))
+		for id, h := range current.Routes {
+			row := classifyDiscovery(h.sample(), days[id], recent[id], d.MinRequests, absolute)
+			if frozen := prior[id]; frozen > 0 && (row.BaselineMS == nil || *row.BaselineMS != frozen) {
+				row = classifyAgainst(h.sample(), d.MinRequests, absolute, &frozen, "frozen", 0)
+			}
+			row.ID, row.Method, row.Template = id, h.Method, h.Template
+			switch row.Status {
+			case "alert":
+				open[id] = 0
+				if slices.Contains(row.Reasons, "relative_p95") {
+					open[id] = *row.BaselineMS
+				}
+			case "ok", "learning":
+				// Learning can clear absolute/error-only alarms when traffic is
+				// sufficient. A relative alarm always has a frozen baseline above.
+			case "low_volume":
+				if old, ok := prior[id]; ok {
+					open[id] = old
+				}
+			}
+			rows = append(rows, row)
+		}
+		for id, old := range prior {
+			if current.Routes[id] == nil {
+				open[id] = old
+			}
+		}
+		if len(open) > maxDiscovered {
+			d.State = "capacity"
+			return nil
+		}
+		slices.SortFunc(rows, func(a, b discoveryRow) int {
+			if (a.Status == "alert") != (b.Status == "alert") {
+				if a.Status == "alert" {
+					return -1
+				}
+				return 1
+			}
+			if a.P95MS != b.P95MS {
+				return cmp.Compare(b.P95MS, a.P95MS)
+			}
+			return cmp.Compare(a.ID, b.ID)
+		})
+		for id := range open {
+			if h := current.Routes[id]; h == nil || h.Requests < d.MinRequests {
+				d.Unresolved = append(d.Unresolved, id)
+			}
+		}
+		slices.Sort(d.Unresolved)
+		d.Open, d.RouteCount, d.AlertCount = open, len(rows), len(open)-len(d.Unresolved)
+		d.Routes = rows[:min(64, len(rows))]
+		return nil
+	})
+}
+
+func (m *monitor) discoveryTransition(ctx context.Context, at time.Time, d *discoveryReport, last incident) (incident, error) {
+	e := incident{Service: m.cfg.service, Sources: m.cfg.sources, At: at, Discovery: d, Status: "ok", AIStatus: "disabled", NotifyStatus: "disabled", LastAlert: last.LastAlert, Signals: []string{}, Findings: []Finding{}}
+	var prior map[string]int
+	oldState := "ready"
+	if last.Discovery != nil {
+		prior = last.Discovery.Open
+		oldState = last.Discovery.State
+	}
+	switch {
+	case d.State == "history_gap":
+		e.Status = "alert"
+		e.Signals = []string{"日志历史可能不完整，请核实归档并使用新历史库"}
+	case d.State != "ready" || len(d.Unresolved) > 0 && d.AlertCount == 0:
+		e.Status = "incomplete"
+	case d.AlertCount > 0:
+		e.Status = "alert"
+		e.Signals = []string{fmt.Sprintf("发现 %d 个异常接口", d.AlertCount)}
+		for _, row := range d.Routes[:min(len(d.Routes), 3)] {
+			if row.Status == "alert" {
+				e.Signals = append(e.Signals, fmt.Sprintf("%s P95 %d ms，5xx %d/%d", row.ID, row.P95MS, row.Errors5xx, row.Requests))
+			}
+		}
+	case len(prior) > 0:
+		e.Status = "recovered"
+	}
+	if d.State != "ready" {
+		e.Missing = []string{d.Source}
+	}
+	if len(d.Unresolved) > 0 {
+		e.Signals = append(e.Signals, fmt.Sprintf("%d 个接口仍待有效样本", len(d.Unresolved)))
+	}
+	e.OpenNotice = last.OpenNotice
+	if m.cfg.notify.Channel != "" {
+		e.NotifyStatus = "skipped"
+	}
+	// Ignore rank/latency fluctuations. Missing evidence preserves the same
+	// set and cannot create either a recovery or another notification.
+	changed := !maps.Equal(prior, d.Open)
+	gap := d.State == "history_gap" && oldState != d.State
+	active := e.Status == "alert"
+	e.Pending = last.Pending && len(d.Open) > 0
+	send := gap || active && d.State == "ready" && (changed || e.Pending)
+	if send && !gap && e.LastAlert != nil && at.Before(e.LastAlert.Add(m.cfg.cooldown)) {
+		send = false
+		e.Pending = true
+	}
+	recovered := e.Status == "recovered"
+	if changed || d.State != oldState || e.Status == "incomplete" && last.Status != "incomplete" || last.Status == "incomplete" && e.Status != "incomplete" || send {
+		if err := e.markChanged(); err != nil {
+			return e, err
+		}
+	}
+	if send {
+		e.Pending = false
+	}
+	if m.cfg.notify.Channel != "" && (send || recovered && last.OpenNotice == m.cfg.notify.Channel) {
+		e.NotifyStatus = "sent"
+		if err := m.send(ctx, m.cfg.notify, e.message()); err != nil {
+			e.NotifyStatus = "failed"
+		} else if active {
+			e.OpenNotice = m.cfg.notify.Channel
+		}
+		if active {
+			e.LastAlert = &at
+		}
+	}
+	if recovered {
+		e.OpenNotice = ""
+	}
+	return e, ctx.Err()
+}
