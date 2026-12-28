@@ -12,6 +12,8 @@ type discoverySample struct {
 }
 
 type discoveryRow struct {
+	RCA *discoveryRCA `json:"rca,omitempty"`
+
 	Confidence        string       `json:"confidence,omitempty"`
 	MaxMS             int          `json:"max_ms"`
 	SlowRequests      int          `json:"slow_requests"`

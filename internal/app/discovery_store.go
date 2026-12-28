@@ -27,6 +27,7 @@ type discoveryHistogram struct {
 	Counts                     map[int]int
 	Requests, Errors           int
 	Known, Failures, Failed200 int
+	Samples                    []requestEvidence `json:",omitempty"`
 }
 
 type discoverySlot struct {
@@ -81,6 +82,7 @@ type discoveryStore struct {
 	end   time.Time
 	width time.Duration
 	show  bool
+	rca   bool
 	delta map[int64]*discoverySlot
 }
 
@@ -114,8 +116,14 @@ func (s *discoveryStore) visit(r outcomes.CRIRequestSample) error {
 	}
 	slot := s.delta[k]
 	slot.add(r.ID, r.Method, template, r.DurationMS, 1, failures)
-	if r.BusinessKnown && !slot.Capacity {
-		h := slot.Routes[r.ID]
+	if slot.Capacity {
+		return nil
+	}
+	h := slot.Routes[r.ID]
+	if s.rca {
+		h.keepSample(projectRequest(r))
+	}
+	if r.BusinessKnown {
 		h.Known++
 		if r.BusinessFailed {
 			h.Failures++
@@ -146,6 +154,11 @@ func loadSlot(b *bolt.Bucket, start int64) (*discoverySlot, error) {
 	if !bytes.Equal(raw[:sha256.Size], sum[:]) || json.Unmarshal(data, &slot) != nil ||
 		len(slot.Routes) > maxDiscovered || slot.Bins > maxDiscoveryBins {
 		return nil, errJournal
+	}
+	for _, h := range slot.Routes {
+		if h == nil || !h.validSamples() {
+			return nil, errJournal
+		}
 	}
 	return &slot, nil
 }
@@ -203,6 +216,9 @@ func (s *discoveryStore) save(previous, next []byte) error {
 						total.Known += h.Known
 						total.Failures += h.Failures
 						total.Failed200 += h.Failed200
+						for _, sample := range h.Samples {
+							total.keepSample(sample)
+						}
 					}
 				}
 				delta = old

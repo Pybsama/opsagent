@@ -17,6 +17,7 @@ import (
 
 type streamConfig struct {
 	discover, showTemplates bool
+	rca                     bool
 	minRequests             int
 	routes                  []streamRoute
 	follow                  bool
@@ -26,6 +27,7 @@ type streamConfig struct {
 
 func (s *streamConfig) bind(fs *flag.FlagSet) {
 	fs.BoolVar(&s.discover, "cri-discover", false, "自动发现接口，按完整时间窗比较历史 P95，默认满 20 条评估 P95，低流量另行分级")
+	fs.BoolVar(&s.rca, "discovery-rca", false, "发现模式按接口保留有限样本，为前 8 个告警或观察接口生成本地初诊，需独立历史库，不调用模型")
 	fs.BoolVar(&s.showTemplates, "cri-show-templates", false, "仅用于已确认无敏感信息的路径，允许发现模式在本地显示和保存归一化模板")
 	fs.BoolVar(&s.follow, "cri-follow", false, "增量监控 CRI 路由，检查点与分钟统计保存到 --history，默认每 5 秒读取")
 	fs.IntVar(&s.minRequests, "cri-min-requests", 1, "每个滚动窗口评估 P95 告警与恢复所需的最少匹配请求数，1 至 20000000，指定路由时不影响 5xx 或业务失败告警，发现模式也限制 5xx")
@@ -46,6 +48,8 @@ func (c *monitorConfig) configureStream(fs *flag.FlagSet) error {
 		if !hasFlag(fs, "cri-min-requests") {
 			s.minRequests = 20
 		}
+	} else if s.rca {
+		return errors.New("--discovery-rca 仅适用于 --cri-discover 或 --victorialogs")
 	} else if s.showTemplates {
 		return errors.New("--cri-show-templates 仅适用于 --cri-discover")
 	}

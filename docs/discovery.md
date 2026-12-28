@@ -73,6 +73,25 @@ Linux 和 macOS 支持。保留原有增量游标、轮转顺序与单轮追平�
 - 默认策略下，请求数 1–4 时遇到单次极慢（至少 5,000 ms）或业务失败率达标只进入 `watch`。5–19 次时，慢请求（至少 1,000 ms）至少 2 次且占比至少 20% 触发 `slow_fraction`。已确认业务失败至少 2 次且达到业务比例也会告警，只有 1 次达标时仅观察。达到 `min_requests` 后使用常规 P95、5xx 和业务比例规则。所有层级都会记录极慢请求，即使 P95 正常。仅观察不触发新通知。
 - 业务告警按已确认失败数除以全部请求计算，默认阈值 1%。控制台另外展示已知业务码中的失败率。调整 `min_requests` 会移动常规规则的起点。置信度仅表示样本规模，低于 5 为低、5–19 为中、20 及以上为高，和自定义告警门槛独立，不代表故障概率。
 
+## 接口初诊（开发版）
+
+从当前源码构建后，在上面的 CRI 或 VictoriaLogs 命令中加 `--discovery-rca`，同时把 `--history` 换成一个尚不存在的私有文件。v0.8.0 不含这个开关。默认关闭，开关状态绑定历史库。只用本轮已读取的请求，不额外查询日志平台，不传给模型。模板展示仍由 `--cri-show-templates` 单独控制。
+
+例如，用已授权的本地 CRI 文件执行一次检查。把日志路径和事件名称替换为上面配置好的值。
+
+```bash
+go build -o ./opsagent ./cmd/opsagent
+work=$(mktemp -d)
+./opsagent monitor --live --once --service orders-api \
+  --cri-follow --cri-file /path/to/requests.log --archive-prefix rotated- \
+  --cri-discover --cri-request-message request.done --window 5m \
+  --discovery-rca --api-p95-ms 1500 --history "$work/discovery.db"
+```
+
+- **取样范围**　开启后每个接口、每个窗口在本机历史库保留最多三条请求摘要，分别取最慢请求、最慢的 HTTP 5xx 和最慢的已知业务失败。每条只含耗时、HTTP 状态和业务分类。相同摘要合并。未配置业务规则或无法解析时，分类为 `unknown`。摘要不能用于还原请求身份或估算错误率。
+- **阅读顺序**　从 `discovery.routes[].reasons` 查看触发条件，再看 `rca.findings` 的观察事实和 `next_check`。可选的 `sample_index` 从 0 开始，引用同一接口 `rca.samples` 中的一个例子。没有对应样本时不提供索引。辅助观察可能未达到告警线。不要把最慢请求和另一条请求的业务失败拼成同一个故障。
+- **结论边界**　仅为完整窗口中排在前面的最多 8 个告警或观察接口生成初诊，优先告警。`discovery.rca_omitted` 非零时表示未生成初诊的告警和观察接口数，包含超出 64 行展示上限的接口。初诊不改变告警、恢复或外发内容。`root_cause` 保持 `unknown`，`missing` 列出确认根因所缺的关联证据。
+
 ## 如何读结果
 
 | 检查项 | 约定 |
@@ -98,6 +117,12 @@ Each successful remote window is cached once, even when empty. Allow for ingesti
 
 The default 5-minute UTC windows require 20 requests per route. Compare against the median of at least three qualifying P95s in the last seven daily slots, falling back to the preceding seven windows. A relative alert requires both 2× and +100 ms. An optional absolute threshold or 1% HTTP 5xx can trigger during learning. Missing or sparse traffic cannot clear an open alert. Reports show up to 64 rows out of 512 routes per window, alerts first. Hash IDs are guessable. Enable `--cri-show-templates` only for reviewed, non-sensitive paths. This analysis uses no model.
 
+
+### Local triage (development version)
+
+Build from source and add `--discovery-rca` to either discovery command with a new private history file. This opt-in stores up to three distinct projections per route and window, selected by maximum latency overall, among 5xx responses and among confirmed business failures. Each projection holds only duration, HTTP status and business classification. Sampling adds no queries. Keep template display disabled for sensitive paths.
+
+Up to eight current alerts or watches receive `rca` in priority order. `discovery.rca_omitted` counts active rows without a diagnosis, including those beyond the visible list. Look at `reasons` for alert triggers. Each finding explains a measurement and suggests a read-only check. Its optional zero-based `sample_index` points into that route's `rca.samples`. Counts and P95 come from the full window. Without linked traces or dependency evidence, `root_cause` stays `unknown`. Notification content is unchanged.
 
 ### Sparse traffic and nested logs
 

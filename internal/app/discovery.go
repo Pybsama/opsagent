@@ -13,7 +13,11 @@ import (
 	bolt "go.etcd.io/bbolt"
 )
 
+// Bound stored incident size independently of the number of sampled routes.
+const maxDiscoveryRCA = 8
+
 type discoveryReport struct {
+	RCAOmitted  int            `json:"rca_omitted,omitempty"`
 	WatchCount  int            `json:"watch_count"`
 	QueryStats  *queryStats    `json:"query_stats,omitempty"`
 	Source      string         `json:"source"`
@@ -41,7 +45,7 @@ func (m *monitor) discoveryRound(ctx context.Context, at time.Time) (incident, e
 			end = c.vl.end
 		}
 	}
-	s := discoveryStore{rules: c.rules, db: m.journal.db, end: end, width: c.window, show: c.stream.showTemplates}
+	s := discoveryStore{rca: c.stream.rca, rules: c.rules, db: m.journal.db, end: end, width: c.window, show: c.stream.showTemplates}
 	d := &discoveryReport{Source: "cri", Start: end.Add(-c.window), End: end, MinRequests: c.rules.resolve("", c.stream.minRequests, c.apiP95MS).MinRequests, Routes: []discoveryRow{}}
 	var last incident
 	if prior := m.journal.snapshot().Incidents; len(prior) > 0 {
@@ -184,6 +188,19 @@ func (s *discoveryStore) build(d *discoveryReport, absolute int, prior map[strin
 		d.WatchCount = watches
 		d.Open, d.RouteCount, d.AlertCount = open, len(rows), len(open)-len(d.Unresolved)
 		d.Routes = rows[:min(64, len(rows))]
+		if s.rca {
+			// Current alerts and watches sort before all other rows. Include
+			// only evidence from this closed window, never from the baseline.
+			active := d.AlertCount + d.WatchCount
+			d.RCAOmitted = active
+			for i := 0; i < min(active, maxDiscoveryRCA); i++ {
+				row := &d.Routes[i]
+				row.RCA = diagnoseDiscovery(*row, current.Routes[row.ID].Samples)
+				if row.RCA != nil {
+					d.RCAOmitted--
+				}
+			}
+		}
 		return nil
 	})
 }
