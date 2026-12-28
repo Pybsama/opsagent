@@ -53,6 +53,7 @@ def classify(record):
 def summarize(stream):
     counts = dict.fromkeys(AI_STATES, 0)
     assessments = dict.fromkeys(ASSESSMENTS, 0)
+    repairs = dict.fromkeys(("recovered", "failed", "budget", "cancelled"), 0)
     while True:
         line = stream.readline(MAX_LINE_BYTES + 1)
         if not line:
@@ -62,18 +63,27 @@ def summarize(stream):
         record = json.loads(line.decode("utf-8"), object_pairs_hook=unique_object,
                             parse_constant=reject_constant)
         status, assessment = classify(record)
+        if "ai_repair" in record:
+            outcome = record["ai_repair"]["status"]
+            if outcome not in repairs or status != ("selected" if outcome == "recovered" else "fallback"):
+                raise ValueError
+            repairs[outcome] += 1
         counts[status] += 1
         if assessment is not None:
             assessments[assessment] += 1
 
     evaluable = assessments["aligned"] + assessments["disagrees"]
-    return {
+    result = {
         "records": sum(counts.values()),
         "ai_status": counts,
         "assessment": assessments,
         "evaluable": evaluable,
         "agreement": assessments["aligned"] / evaluable if evaluable else None,
     }
+    if any(repairs.values()):
+        result["repair"] = repairs
+        result["first_pass_selected"] = counts["selected"] - repairs["recovered"]
+    return result
 
 
 def main():

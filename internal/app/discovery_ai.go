@@ -44,7 +44,7 @@ func (m *monitor) reviewDiscovery(ctx context.Context, e *incident, prior map[st
 				break
 			}
 		}
-		return // One attempt per transition, even for many affected routes.
+		return // Review one route per transition, including any correction.
 	}
 }
 

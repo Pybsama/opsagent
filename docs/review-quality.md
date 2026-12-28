@@ -18,7 +18,7 @@
 
 ## 模型回答为何被拒绝
 
-原有 `ai_status=fallback`、`ai_reason=invalid` 保持不变。新版增加本地固定码 `ai_validation`。历史记录没有这个字段时无法追溯具体类别。未保存原始回答、思考过程或错误正文。
+最终结果为 `ai_status=fallback`、`ai_reason=invalid` 时，查看 `ai_validation` 确认最后一次回答被拒绝的原因。历史记录没有这个字段时无法追溯具体类别。未保存原始回答、思考过程或错误正文。
 
 | 类别 | 含义 |
 | --- | --- |
@@ -29,6 +29,14 @@
 | `empty`、`json`、`fields` | 空回答、JSON 语法错误、字段集合或类型错误（含重复键） |
 | `primary`、`alternative` | 首选或备选不合法 |
 | `evidence`、`counter`、`history` | 证据、反证或历史引用不符合当前候选约束 |
+
+### 纠正结果（开发版）
+
+常规排序和发现复核仅在首次拒绝码为 `empty`、`json`、`fields`、`answer_size`、`truncated`、`primary`、`alternative`、`evidence`、`counter` 或 `history` 时考虑纠正。剩余预算允许时最多再请求一次。网络和 HTTP 错误、`envelope`、`tool_call`、`response_size`、`output_limit` 均不重试。
+
+- `ai_repair.first_validation` 保留首次拒绝码，仅当确实发起第二次请求且首次用量可信时，`ai_repair.first_usage` 才会出现。预算不足时仍从 `usage` 读取首次用量。
+- `ai_repair.status` 为 `recovered`（第二次通过校验）、`failed`（第二次未成功）、`budget`（无剩余额度）或 `cancelled`（取消）。纠正成功只表示回答通过校验。
+- `usage` 对应最后一次实际请求，`ai_budget` 累计整个进程的所有尝试。不要将首次用量再加到累计值上。
 
 ## 本地评估优先级
 
@@ -45,12 +53,16 @@ go test -count=1 -run '^Test(DiscoveryOverlap|DiscoveryQuality|MonitorValidation
 python3 scripts/test_review_quality.py
 ```
 
-本机已有发现模式的逐行 JSON 报告时，运行 `python3 scripts/review-quality.py < discovery.jsonl`。脚本每行最多接受 1 MiB，按输入记录计数，不去重。只输出汇总。`agreement = aligned / (aligned + disagrees)`，没有可评估项时为 `null`。旧版有效复核缺少评分时归入证据不足。拒绝、跳过、禁用和预算不足单列。请同时检查分母和覆盖范围。
+本机已有发现模式的逐行 JSON 报告时，运行 `python3 scripts/review-quality.py < discovery.jsonl`。脚本每行最多接受 1 MiB，按输入记录计数，不去重。只输出汇总。`agreement = aligned / (aligned + disagrees)`，没有可评估项时为 `null`。旧版有效复核缺少评分时归入证据不足。拒绝、跳过、禁用和预算不足单列。存在纠正记录时，汇总还会列出 `first_pass_selected`（首次通过次数）和 `repair`（按纠正结果分类的次数）。请同时检查分母和覆盖范围。
 
 ## English
 
 Enable discovery triage and a business policy for exact per-route `overlap` counts. Slow means duration at or above the effective positive `api_p95_ms`, otherwise `slow_ms`. The original slow-fraction rule is unchanged. Missing joint data is omitted. Unknown outcomes never count as successes. With explicit AI access, latency and business candidates share four additional aggregate facts: the threshold, slow count, slow failures and slow unknowns. No identifiers or raw replies are included.
 
-For rejected replies, `ai_validation` identifies the failing stage or reference without retaining model text. Accepted reviews include a local `assessment`. It compares only latency versus business with complete outcomes and at least five slow requests. At least 80% successful slow requests favor latency. At least 80% failed slow requests favor business when their failure rate is at least twice that of five or more faster controls. Otherwise the rule abstains. This measures agreement with a heuristic, not root-cause accuracy.
+For a final invalid reply, `ai_validation` identifies the failure without retaining model text. In the development version, ranking and discovery can request one correction if budget remains. Only `empty`, `json`, `fields`, `answer_size`, `truncated`, `primary`, `alternative`, `evidence`, `counter` and `history` qualify. Network and HTTP errors, `envelope`, `tool_call`, `response_size` and `output_limit` never qualify.
 
-Run `python3 scripts/review-quality.py < discovery.jsonl` offline on one discovery report per line. The script counts all records without deduplication. Only aligned and disagreeing assessments enter the agreement denominator. Empty denominators yield `null`. Older accepted reviews count as inconclusive. Rejections, skips, disabled runs and budget exhaustion are tracked separately.
+Check `ai_repair.first_validation` and optional `ai_repair.first_usage`. The field `ai_repair.status` reports `recovered` (second answer validated), `failed`, `budget` (no slot left) or `cancelled`. When known, `usage` covers the last attempted request. Process totals in `ai_budget` already include all attempts.
+
+Accepted reviews include a local `assessment`. It compares only latency versus business with complete outcomes and at least five slow requests. At least 80% successful slow requests favor latency. At least 80% failed slow requests favor business when their failure rate is at least twice that of five or more faster controls. Otherwise the rule abstains. This measures agreement with a heuristic, not root-cause accuracy.
+
+Run `python3 scripts/review-quality.py < discovery.jsonl` offline on one discovery report per line. The script counts all records without deduplication. Only aligned and disagreeing assessments enter the agreement denominator. Empty denominators yield `null`. Older accepted reviews count as inconclusive. Rejections, skips, disabled runs and budget exhaustion are tracked separately. If any record has `ai_repair`, the summary adds `first_pass_selected` and counts by `repair` status. First usage is separated only when a second attempt actually ran.

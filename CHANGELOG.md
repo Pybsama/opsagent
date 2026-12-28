@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- [模型回答纠正与预算](docs/monitor-ai.md) · 常规排序和发现复核遇到指定校验失败时，可在预算内再请求一次，用 `ai_repair` 记录结果。显式选择 Ollama Cloud 的默认 `max` 档时，单次输出默认值和上限均为 8192 Token。Ranking and discovery can spend one more budget slot to correct a rejected reply. Explicit Ollama Cloud with max thinking now defaults to 8192 output tokens per call, also the upper limit.
+
 - [交叉分析与复核质量](docs/review-quality.md) · 按请求统计慢请求与业务失败交集，为模型校验失败提供固定原因码，并在本地评估排查优先级。Discovery can now compare overlapping failures and latency, explain rejected model replies and report agreement with a local triage heuristic.
 
 - [接口告警复核](docs/discovery.md#ai-复核开发版) · 发现模式可显式启用 `--discovery-rca --ai`，在通知处理后按汇总证据复核最多一个告警接口。Optional AI review ranks two leads for at most one eligible route per alert change. Local alerts and notifications stay unchanged.
