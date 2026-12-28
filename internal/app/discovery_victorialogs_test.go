@@ -59,7 +59,7 @@ func TestVictoriaClosedWindows(t *testing.T) {
 			t.Error("unaligned range")
 		}
 		if n == 2 {
-			http.Error(w, "private-diagnostic", 503)
+			http.Error(w, "private-diagnostic", http.StatusServiceUnavailable)
 			return
 		}
 		ms := 120
