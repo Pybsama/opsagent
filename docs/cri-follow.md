@@ -2,7 +2,7 @@
 
 [English](#english) · [固定导出与纯增量读取](../examples/cri) · [监控与通知](monitor.md) · [完整性检测的边界](resources/rotation-recovery.md)
 
-`monitor --live --cri-follow` 把增量读取、滚动时间窗和事件历史接在一起。支持标准 CRI 和混合应用日志。v0.7.0 的 Linux 和 macOS 原生包支持单接口监控，也支持[同一份日志监控多个接口](#同一份日志监控多个接口)。
+`monitor --live --cri-follow` 把增量读取、滚动时间窗和事件历史接在一起。支持标准 CRI 和混合应用日志。v0.8.0 的 Linux 和 macOS 原生包支持单接口监控，也支持[同一份日志监控多个接口](#同一份日志监控多个接口)。
 
 ## 在本机复现
 
@@ -132,7 +132,7 @@ watch_routes --once
 
 ### 多接口遇到未写完的末行
 
-以下行为适用于 `main` 上的 `--cri-routes`，v0.7.0 下载包仍按接口处理半行。单接口监控保持原行为。持续写入时，读取快照可能恰好停在一条请求记录中间。
+以下行为适用于 v0.8.0 的 `--cri-routes`，v0.7.0 下载包仍按接口处理半行。单接口监控保持原行为。持续写入时，读取快照可能恰好停在一条请求记录中间。
 
 | 轮询结果 | 看板、历史与通知 |
 | --- | --- |
@@ -208,7 +208,7 @@ watch_routes --once
 
 ## English
 
-Unpack a v0.7.0 native archive or build from source, then run the Bash example above on Linux or macOS. This opt-in mode follows one CRI method and route with a private history database and numbered archives. It does not require an external model or notifier. Existing `tail` and fixed-export monitors keep their previous behavior.
+Unpack a v0.8.0 native archive or build from source, then run the Bash example above on Linux or macOS. This opt-in mode follows one CRI method and route with a private history database and numbered archives. It does not require an external model or notifier. Existing `tail` and fixed-export monitors keep their previous behavior.
 
 The five-minute default window ends at the last UTC minute boundary. P95 uses an exact histogram across batches. Both the slow count (duration at least the configured threshold) and HTTP 5xx count use all matched requests as the denominator. The example yields 20 requests, P95 of 2,100 ms, two slow requests and one HTTP 503. Run it before the next minute boundary. Older samples alone cannot establish recovery.
 
@@ -216,7 +216,7 @@ Each batch commits its cursor and histogram together. A partial line, unread bac
 
 ### Multi-route monitoring
 
-On `main` after v0.7.0, the first unfinished record leaves all routes visibly incomplete and updates the minute trend without creating a transition. A second consecutive partial poll opens one shared `cri_tail_event=partial`. The monitor remembers the last business evidence across restarts using the same history. The shared notice has its own cooldown and stays open during catch-up. A `complete` tail event only confirms that the reader caught up. A completion notice goes only to the channel that received the original warning. Independent route alerts can still fire in the same report. Gaps take priority. Single-route behavior is unchanged.
+In v0.8.0, the first unfinished record leaves all routes visibly incomplete and updates the minute trend without creating a transition. A second consecutive partial poll opens one shared `cri_tail_event=partial`. The monitor remembers the last business evidence across restarts using the same history. The shared notice has its own cooldown and stays open during catch-up. A `complete` tail event only confirms that the reader caught up. A completion notice goes only to the channel that received the original warning. Independent route alerts can still fire in the same report. Gaps take priority. Single-route behavior is unchanged.
 
 For [multiple routes in a single pass](#同一份日志监控多个接口), replace `--method` and `--route` with `--cri-routes 'checkout=POST /checkout,pay=POST /pay,search=GET /search'`. Use 2–8 distinct non-sensitive labels and exact method/path pairs for one service. Each batch advances a single cursor and all histograms atomically. Routes share the window, threshold, limits and process model budget. Rates, alerts, cooldowns and recoveries are independent. One archive gap generates a single shared warning. Reordering is safe. Changing the route set or labels requires a fresh history.
 

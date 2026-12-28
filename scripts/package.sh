@@ -23,11 +23,14 @@ stage=$work/stage
 mkdir -p "$stage/docs" "$stage/examples/cri" "$stage/examples/outcomes" "$stage/examples/sources" "$stage/configs" "$work/dist" "$stage/examples/incident" "$stage/examples/nginx"
 mkdir -p "$stage/examples/incidents/device-command-polling"
 cp examples/incidents/device-command-polling/spans.jsonl "$stage/examples/incidents/device-command-polling/"
-cp docs/cri-follow.md "$stage/docs/"
+mkdir -p "$stage/docs/assets" "$stage/scripts"
+cp docs/{cri-follow,discovery}.md "$stage/docs/"
+cp docs/assets/{discovery,discovery-mobile}.png "$stage/docs/assets/"
+cp scripts/check-discovery.py "$stage/scripts/"
 # Keep the walkthrough usable offline, with links back to the tagged reference.
 sed -i "s|(monitor.md)|(https://github.com/sky-bai/opsagent/blob/$version/docs/monitor.md)|g; s|(resources/rotation-recovery.md)|(https://github.com/sky-bai/opsagent/blob/$version/docs/resources/rotation-recovery.md)|g" "$stage/docs/cri-follow.md"
 cp examples/incident/{app.jsonl,db.json,host.json,README.md} "$stage/examples/incident/"
-cp examples/cri/{requests.cri,mixed.cri,README.md} "$stage/examples/cri/"
+cp examples/cri/{requests.cri,mixed.cri,discovery-policy.json,README.md} "$stage/examples/cri/"
 sed -i "s|(\.\./\.\./docs/resources/|(https://github.com/sky-bai/opsagent/blob/$version/docs/resources/|g" "$stage/examples/cri/README.md"
 cp examples/outcomes/{orders.jsonl,orders-map.json,labels.jsonl,labels-map.json,README.md} "$stage/examples/outcomes/"
 cp examples/sources/{mysql.json,redis.json,rabbitmq.json,README.md} "$stage/examples/sources/"
@@ -45,7 +48,7 @@ for os in linux darwin; do
     GOOS=$os GOARCH=$arch go build -mod=readonly -trimpath -buildvcs=false \
       -ldflags='-s -w' -o "$stage/opsagent" ./cmd/opsagent
     tar --mtime=@0 --owner=0 --group=0 --numeric-owner -czf "$work/dist/$archive" \
-      -C "$stage" opsagent LICENSE THIRD_PARTY_NOTICES.md GO-LICENSE GO-PATENTS configs/collect.example.yaml docs/cri-follow.md examples/
+      -C "$stage" opsagent LICENSE THIRD_PARTY_NOTICES.md GO-LICENSE GO-PATENTS configs/collect.example.yaml docs/ scripts/check-discovery.py examples/
   done
 done
 
@@ -57,6 +60,11 @@ done
   tar -xzf "opsagent_${version}_linux_amd64.tar.gz" -C "$work/check"
   cd "$work/check"
   test -s docs/cri-follow.md
+  test -s docs/discovery.md
+  test -s docs/assets/discovery.png
+  test -s docs/assets/discovery-mobile.png
+  jq -e '.routes | length > 0' examples/cri/discovery-policy.json
+  python3 scripts/check-discovery.py ./opsagent
   test -s examples/incidents/device-command-polling/spans.jsonl
   # Check the shipped binary and YAML together, outside the source tree.
   bash "$repo/scripts/check-replay.sh" ./opsagent

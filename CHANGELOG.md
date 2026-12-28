@@ -2,11 +2,37 @@
 
 ## Unreleased
 
-- [分级告警与查询开销](docs/discovery.md#配置与验证)。支持嵌套日志、业务失败识别、按接口设置阈值、低流量和单次极慢观察、样本证据与查询统计。Added nested request extraction, business outcomes, route policies, sparse traffic alerts, extreme latency watches, evidence and client query metrics.
+## v0.8.0
 
-- [接口自动发现与历史基线](docs/discovery.md)。支持单次扫描 CRI、只读查询 VictoriaLogs、按接口排名和控制台对比。Discover routes from CRI or read-only VictoriaLogs queries, compare historical P95 and track alert recovery.
+**接口自动发现与历史基线 · Automatic route discovery and historical baselines**
 
-- [多接口半行防抖](docs/cri-follow.md#多接口遇到未写完的末行)：一轮半行保留采集状态，连续两轮才记录共享提醒。补齐后按上一次有效证据判断各接口。Multi-route CRI monitoring now confirms an unfinished line on the second poll and reports it once for the shared log, preserving route alerts and cooldowns.
+用一份 CRI 日志或限定服务的只读 VictoriaLogs 查询发现异常接口。无需先列出每条路径，也无需模型密钥。[使用说明与控制台截图](https://github.com/sky-bai/opsagent/blob/v0.8.0/docs/discovery.md)
+
+- **发现变慢的接口**　优先比较前 7 天同一 UTC 时段，历史不足时改用之前 7 个窗口。至少 3 个合格窗口才计算 P95 中位数。达到正基线的 2 倍且增加至少 100 ms 时触发相对告警。
+- **识别小流量异常和业务失败**　默认 1–4 次请求只观察，5–19 次可按重复慢请求或业务失败告警，20 次起启用常规 P95 和 5xx 规则。支持按接口覆盖阈值、观察单次极慢请求、展开嵌套 JSON 和单列 HTTP 200 中的业务失败。
+- **核对证据**　控制台展示样本量、异常原因和历史对比。支持固定窗口回放，查询统计反映客户端开销。多接口 CRI 监控连续两轮读到半行才发出共享提醒，保留各接口的告警和冷却状态。
+
+Discover routes in one pass over a CRI log or through service-scoped, read-only VictoriaLogs queries. No model key is required. [Guide and screenshots](https://github.com/sky-bai/opsagent/blob/v0.8.0/docs/discovery.md#english)
+
+- Compare P95 with the median of at least three eligible windows from seven prior daily UTC slots, falling back to seven recent windows. Relative alerts require both 2× the positive baseline and a 100 ms increase.
+- Watch isolated extreme requests, alert on repeated failures in sparse traffic and override thresholds per route. Extract nested JSON and distinguish business failures within HTTP 200 responses.
+- Review sample counts, alert reasons and client query costs, or replay a fixed window. Multi-route CRI monitoring now confirms a partial line on the second poll and preserves route alert state.
+
+### 离线体验 · Try it offline
+
+在原生包解压目录执行以下命令，用虚构数据验证基线、路径隐藏和重启去重。Run this from an extracted native archive with Python 3 to test discovery on synthetic data.
+
+```sh
+python3 scripts/check-discovery.py ./opsagent
+```
+
+### 升级与限制 · Upgrade and limits
+
+升级前备份程序和历史库。启用发现、更换数据源或修改策略时新建独立历史库。每窗最多 512 个接口，报告最多展示 64 个。默认路由 ID 可被猜测，请谨慎开启模板显示。
+
+Back up the binary and history together. Use fresh private history for discovery and source or policy changes. Reports display up to 64 of 512 routes per window. Route hashes are guessable. Review paths before enabling templates. macOS binaries have no Developer ID signature or notarization. The Linux amd64 container is for offline replay. [Installation and rollback](https://github.com/sky-bai/opsagent/blob/v0.8.0/RELEASING.md)
+
+Thanks to @Pybsama for testing saved route rankings across restarts in #102. [Full comparison](https://github.com/sky-bai/opsagent/compare/v0.7.0...v0.8.0)
 
 ## v0.7.0
 
