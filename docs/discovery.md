@@ -101,10 +101,37 @@ work=$(mktemp -d)
 ```
 
 - **字段与时间**　支持 `trace_id`、`traceid`、`request_id`。必须指定 `--cri-request-message`，不能将 `_msg` 用作事件名称字段。`--vl-unpack-json` 仍从嵌套数据中提取请求指标，关联字段只取顶层。按请求结束时间倒推请求起点，两端各容忍 1 秒偏差，仍严格限制在同一服务、同一已结束窗口和配置的命名空间内。若请求日志记录的是开始时间，请先核对采集语义。
-- **开销**　仅当前窗存在可唯一选中的告警或观察样本时，额外发出一次只读查询，排除请求完成事件。仅投影时间、标识、级别和范围字段，最多 10,000 行、2 MiB、5 秒，另探测一行或一字节判断超限。请求查询沿用原上限。带标识的请求查询失败时丢弃该批，至多回退一次普通请求查询，此时不查应用事件。历史回填不关联。所有尝试计入 `query_stats`。
+- **开销**　默认仅当前窗存在可唯一选中的告警或观察样本时，额外发出一次只读查询，排除请求完成事件。仅投影时间、标识、级别和范围字段，最多 10,000 行、2 MiB、5 秒，另探测一行或一字节判断超限。请求查询沿用原上限。带标识的请求查询失败时丢弃该批，至多回退一次普通请求查询，此时不查应用事件。历史回填不关联。所有尝试计入 `query_stats`。
 - **结果**　`rca.application_events` 与 `rca.samples` 同序。`matched` 表示存在符合范围和时间约束的同键事件。`events` 为去重后计数，`errors` 和 `warnings` 统计对应的级别。相同标识、时间戳和归一化级别的事件合并，可能低估实际条数，合并量见 `duplicates`。`outside` 为同键但时间不符的行数。错误事件本身不能证明故障原因。
 - **缺口**　`missing_key` 表示请求标识缺失或无效，`duplicate_key` 表示多条请求复用标识，`ambiguous_sample` 表示多条请求的摘要相同。`no_match` 表示没有找到同键事件，`incomplete_keys` 表示未匹配且有应用事件缺键，`time_mismatch` 表示同键事件均在容差外。`scope_mismatch`、`capacity`、`unavailable` 分别表示范围校验失败、超限、查询不可用。不会用不完整结果归因或清除告警。
 - **覆盖率与缓存**　仅应用事件查询成功时返回 `discovery.event_coverage`。`requests` 为整窗请求数，`unique_request_keys` 为只出现一次的有效请求标识数，`shared_keys` 为其中与应用事件同键的数量，`time_aligned_keys` 还要求时间符合。`unkeyed_events` 为缺少有效标识的事件行数。关联覆盖率可用 `time_aligned_keys / requests` 计算。该统计包含未进入样本列表的请求。缓存只保留汇总与状态，不存关联标识或事件正文。重放同一窗口不自动补查，即使上次关联失败。修改关联选项或需重查时使用新历史库。
+
+### 依赖耗时与资源压力（开发版）
+
+在上面的事件关联命令中加 `--vl-dependencies`，使用新的私有历史库。例如在已配置数据源的环境中，先确认有权读取应用事件，再执行以下命令。
+
+```bash
+./opsagent monitor --live --once --service orders-api --victorialogs \
+  --cri-request-message request.done --discovery-rca --vl-trace-field trace_id \
+  --vl-dependencies --history ./dependencies.db --window 5m --api-p95-ms 1500
+```
+
+开启后，若当前窗有初诊样本且带关联字段的请求查询成功，即使样本没有可用标识，也会查询一次同窗应用事件以检查资源压力。仍沿用 5 秒、10,000 行、2 MiB 限制，不连接数据库、缓存或队列。只读取下表约定的**顶层**依赖字段，`--vl-unpack-json` 只影响请求指标。事件的 `_time` 必须表示操作结束时间。不要从日志文本中的关键词推断依赖类型。
+
+| `dependency`（小写） | 可用字段 | 提示条件 |
+| --- | --- | --- |
+| `mysql`、`sql`、`db` | `duration_ms`、`wait_ms` | 单次操作或等待达到 1,000 ms |
+| `redis`、`cache` | `duration_ms`、`memory_pct` | 单次操作达到 1,000 ms，或内存占比达到 90% |
+| `rabbitmq`、`mq` | `duration_ms`、同一事件中的 `previous_lag` 和 `lag` | 单次操作达到 1,000 ms，或积压增长 |
+
+仅接受十进制非负整数或对应的数字字符串。毫秒数上限 86,400,000，内存百分比上限 100，积压条数上限 2,147,483,647。缺失或格式不符的值不参与计算，实测的零值会保留。`wait_ms` 表示有记录的数据库等待，锁等待和连接池等待仍需另行区分。
+
+- `discovery.dependency_window` 汇总同一服务窗口内的最大值。`resource_state` 仅表示内存或积压信号，不能分摊到单个请求。`ready` 表示查询完成，`unavailable` 表示缺少完整的查询结果。没有初诊时不查询，省略此对象。
+- `rca.application_events[i].dependencies` 只解释对应请求样本。操作必须有唯一关联键，起止时间均在该请求的实际区间内，不能使用普通事件的 1 秒容差。时间越界、等待大于操作总时长的行记入 `excluded`，不用于请求归因。缺失或复用标识时只看窗口信息。
+- `by_kind` 分别给出三类依赖。`missing` 表示无有效指标，`within_limits` 表示已观测指标未触线，`elevated` 表示至少一个指标触线。`disagreement` 列出请求与窗口信号不一致的依赖。告警和恢复仍由原发现规则决定，不会自动执行修复。
+- `covered_ms` 对操作区间取并集。例如数据库调用覆盖第 0–800 ms，Redis 调用覆盖第 600–900 ms，合计覆盖 900 ms。嵌套等待不重复计时，只有等待值时保留等待证据并省略覆盖时间。剩余时间的原因未知。
+
+离线复现可执行 `go test -count=1 -run 'Test(Dependency|RequestDependency|ReadDependency)' ./internal/app ./pkg/victorialogs`，使用本机回环和虚构事件。
 
 ## 如何读结果
 
@@ -142,9 +169,17 @@ Up to eight current alerts or watches receive `rca` in priority order. `discover
 
 For authorized VictoriaLogs inputs with a top-level `message` request marker, add `--discovery-rca --vl-trace-field trace_id` and use a fresh private history. The join field must be a top-level `trace_id`, `traceid` or `request_id`, even when using nested JSON. The request timestamp must mark completion. A unique key must match within the request duration plus 1 second on either side, inside the same service, configured namespace and closed window.
 
-Only selected, unambiguous samples trigger a single event query (5 seconds, 10,000 rows, 2 MiB). A failed tracked request read falls back to one ordinary request read without event lookup. Backfill and cached windows skip event queries. Identifiers and event bodies stay out of history, notifications and reports. Use a new history to retry a cached gap.
+By default, only selected, unambiguous samples trigger a single event query (5 seconds, 10,000 rows, 2 MiB). A failed tracked request read falls back to one ordinary request read without event lookup. Backfill and cached windows skip event queries. Identifiers and event bodies stay out of history, notifications and reports. Use a new history to retry a cached gap.
 
 `rca.application_events` follows sample order. Check its state before reading counts. Repeated keys and indistinguishable samples are ambiguous. Events sharing a key, timestamp and normalized level count once. A matching error alone cannot establish the cause. Successful event reads include window-wide `discovery.event_coverage`, including requests outside the displayed samples. Divide `time_aligned_keys` by `requests` to measure coverage. Missing evidence leaves the original alert intact.
+
+### Dependency evidence (development version)
+
+Add `--vl-dependencies` to the VictoriaLogs correlation command and use a fresh private history. With triage samples and a successful tracked read, a single event query also covers windows without usable sample keys. The same time, row and byte limits apply. No direct database, cache or broker connections are opened.
+
+Use top-level `dependency` and `duration_ms` with operation completion timestamps. Supported groups are MySQL (`mysql`, `sql`, `db`, optional `wait_ms`), Redis (`redis`, `cache`, optional `memory_pct`) and RabbitMQ (`rabbitmq`, `mq`, paired `previous_lag` and `lag`). A duration or wait of at least 1,000 ms, memory at or above 90%, or positive backlog growth signals elevated evidence. A missing measurement stays unknown.
+
+Compare `discovery.dependency_window` with per-sample `rca.application_events[i].dependencies`. Resource readings stay window-scoped. A unique key and full containment within the actual request interval are required for timing attribution. `covered_ms` measures the union of operation intervals. A wait alone does not establish its placement. `disagreement` preserves conflicting signals. The root cause stays unconfirmed, and alerts and notifications are unchanged.
 
 ### Sparse traffic and nested logs
 

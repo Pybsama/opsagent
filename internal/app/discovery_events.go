@@ -31,6 +31,8 @@ func (r requestInterval) contains(t time.Time) bool {
 // Only these bounded summaries enter a report or a persisted slot. The
 // position matches rca.samples, even for samples with no usable join key.
 type eventLink struct {
+	Dependencies *requestDependencies `json:"dependencies,omitempty"`
+
 	State      string `json:"state"`
 	Events     int    `json:"events"`
 	Errors     int    `json:"errors"`
@@ -115,7 +117,10 @@ func (v victoriaInput) correlate(ctx context.Context, w *traceWindow, d *discove
 		}
 		links[row.ID] = items
 	}
-	if len(targets) > 0 {
+	if v.dependencies && len(links) > 0 {
+		d.Dependencies = &dependencyWindow{State: "unavailable"}
+	}
+	if len(targets) > 0 || (v.dependencies && w != nil && len(links) > 0) {
 		v.matchEvents(ctx, d, w, targets)
 	}
 	for _, row := range d.Routes {
@@ -136,7 +141,7 @@ func (v victoriaInput) matchEvents(ctx context.Context, d *discoveryReport, w *t
 		}
 	}
 	shared := make(map[string]bool)
-	usage, err := v.client.ReadEvents(ctx, d.Start, d.End, v.traceField, func(at time.Time, key, level string) error {
+	visit := func(at time.Time, key, level string) error {
 		if key == "" {
 			coverage.UnkeyedEvents++
 			return nil
@@ -169,7 +174,21 @@ func (v victoriaInput) matchEvents(ctx context.Context, d *discoveryReport, w *t
 			link.Warnings++
 		}
 		return nil
-	})
+	}
+	var usage victorialogs.Stats
+	var err error
+	if v.dependencies {
+		evidence := newDependencyBatch()
+		usage, err = v.client.ReadDependencyEvents(ctx, d.Start, d.End, v.traceField, func(at time.Time, key, level string, dep victorialogs.Dependency) error {
+			evidence.observe(at, targets[key], w.intervals[key], dep)
+			return visit(at, key, level)
+		})
+		if err == nil {
+			d.Dependencies = evidence.finish(targets)
+		}
+	} else {
+		usage, err = v.client.ReadEvents(ctx, d.Start, d.End, v.traceField, visit)
+	}
 	d.QueryStats.add(started, usage, err)
 	if err == nil {
 		coverage.Shared = len(shared)
@@ -203,6 +222,12 @@ func (r *discoveryRCA) withEvents(links []eventLink) {
 		return
 	}
 	r.Application = links
+	for _, link := range links {
+		if link.Dependencies != nil && link.Dependencies.CoveredMS != nil {
+			r.Missing = []string{"已取得部分依赖耗时，仍需核对完整调用链和未覆盖区间，无法确认根因。"}
+			return
+		}
+	}
 	for _, link := range links {
 		if link.State == "matched" {
 			r.Missing = []string{"已关联应用事件，仍缺少调用链和分段耗时，无法确认根因。"}

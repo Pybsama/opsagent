@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- [依赖证据](docs/discovery.md) · `--vl-dependencies` 区分单次请求与同窗资源指标，标明缺口和冲突，并合并重叠耗时。Opt in to structured MySQL, Redis and RabbitMQ evidence without double-counting overlapping operations.
+
 - [应用事件关联](docs/discovery.md) · 发现模式可选 `--vl-trace-field`，按服务、窗口与请求标识核对应用事件，报告关联覆盖率和证据缺口。VictoriaLogs can optionally correlate application events with selected samples and report coverage without retaining identifiers.
 
 - [接口初诊](docs/discovery.md) · 新增 `monitor --discovery-rca`，在独立历史库中保留有限请求摘要，展示异常事实、证据缺口和下一步检查。Opt in to local triage for CRI or VictoriaLogs discovery with a fresh history file. No additional queries or model calls.
