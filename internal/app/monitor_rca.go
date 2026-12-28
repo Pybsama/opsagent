@@ -57,7 +57,7 @@ func (m *monitor) rank(ctx context.Context, e *incident) {
 		return
 	}
 	e.AI, e.Alternative, e.Usage = nil, nil, nil
-	e.AIStatus, e.AIReason = "skipped", ""
+	e.AIStatus, e.AIReason, e.AIValidation = "skipped", "", ""
 	data, err := e.modelEvidence()
 	if err != nil {
 		e.AIReason = "evidence"
@@ -80,16 +80,17 @@ func (m *monitor) rank(ctx context.Context, e *incident) {
 // Both monitor paths share admission, deadlines, accounting and validation.
 // Callers map the validated references to local checks, never generated prose.
 func (m *monitor) rankInput(ctx context.Context, e *incident, data rcaInput) (rcaChoice, bool) {
+	e.AIValidation = ""
 	provider, ok := m.cfg.rankProvider()
 	limit := m.cfg.outputLimit()
 	if !m.cfg.ai || !ok || !m.cfg.validRankConfig() {
-		e.AIReason = "invalid"
+		e.AIReason, e.AIValidation = "invalid", "config"
 		return rcaChoice{}, false
 	}
 	e.AIProvider, e.AIModel = provider.command, provider.model
 	body, err := rankBody(provider, data, limit, m.cfg.thinking)
 	if err != nil {
-		e.AIReason = "invalid"
+		e.AIReason, e.AIValidation = "invalid", "request"
 		return rcaChoice{}, false
 	}
 	key := os.Getenv(provider.keyEnv)
@@ -129,15 +130,17 @@ func (m *monitor) rankInput(ctx context.Context, e *incident, data rcaInput) (rc
 		}
 		return rcaChoice{}, false
 	}
-	answer, err := rankAnswer(provider, raw, &run)
+	answer, reason := rankAnswer(provider, raw, &run)
 	e.Usage = run.Usage
-	if err != nil || run.Usage != nil && run.Usage.Completion > limit {
-		e.AIReason = "invalid"
-		return rcaChoice{}, false
+	if reason == "" && run.Usage != nil && run.Usage.Completion > limit {
+		reason = "output_limit"
 	}
-	choice, err := data.parseChoice(answer)
-	if err != nil {
-		e.AIReason = "invalid"
+	var choice rcaChoice
+	if reason == "" {
+		choice, reason = data.parseChoiceReason(answer)
+	}
+	if reason != "" {
+		e.AIReason, e.AIValidation = "invalid", reason
 		return rcaChoice{}, false
 	}
 	e.AIStatus = "selected"

@@ -49,6 +49,7 @@ type incident struct {
 	AIProvider   string              `json:"ai_provider,omitempty"`
 	AIModel      string              `json:"ai_model,omitempty"`
 	AIReason     string              `json:"ai_reason,omitempty"`
+	AIValidation string              `json:"ai_validation,omitempty"`
 	AIBudget     *monitorBudgetStats `json:"ai_budget,omitempty"`
 	Usage        *cloudUsage         `json:"usage,omitempty"`
 	NotifyStatus string              `json:"notify_status"`

@@ -9,11 +9,12 @@ import (
 // Review is a suggestion attached to one local diagnosis. Only validated
 // references and a check from the local catalogue reach the journal.
 type discoveryReview struct {
-	Primary     string `json:"primary"`
-	Evidence    string `json:"evidence"`
-	Counter     string `json:"counter,omitempty"`
-	Alternative string `json:"alternative"`
-	NextCheck   string `json:"next_check"`
+	Assessment  reviewAssessment `json:"assessment"`
+	Primary     string           `json:"primary"`
+	Evidence    string           `json:"evidence"`
+	Counter     string           `json:"counter,omitempty"`
+	Alternative string           `json:"alternative"`
+	NextCheck   string           `json:"next_check"`
 }
 
 func (m *monitor) reviewDiscovery(ctx context.Context, e *incident, prior map[string]int, pending bool) {
@@ -36,7 +37,8 @@ func (m *monitor) reviewDiscovery(ctx context.Context, e *incident, prior map[st
 		for _, c := range data.Candidates {
 			if c.ID == choice.Primary {
 				row.RCA.Review = &discoveryReview{
-					Primary: c.ID, Evidence: choice.Evidence, Counter: choice.Counter,
+					Assessment: assessReview(row, data, c.ID),
+					Primary:    c.ID, Evidence: choice.Evidence, Counter: choice.Counter,
 					Alternative: choice.Alternative, NextCheck: c.Verify,
 				}
 				break
@@ -74,6 +76,22 @@ func discoveryEvidence(row discoveryRow) rcaInput {
 	if row.BusinessFailures > 0 && slices.Contains(row.Reasons, "business_failure") {
 		add("business", "是否进入业务失败分支？", "business_failures", row.BusinessFailures, "核实业务码规则，检查失败分支和 HTTP 200 下的业务失败。")
 		in.Facts["business_known"] = strconv.Itoa(row.BusinessKnown)
+	}
+	if o := row.Overlap; o != nil && in.Facts["p95_ms"] != "" && in.Facts["business_failures"] != "" {
+		// These are joint counts for this route and closed window, never
+		// inferred from marginal rates or from the retained examples.
+		in.Facts["slow_threshold_ms"] = strconv.Itoa(o.ThresholdMS)
+		in.Facts["slow_requests"] = strconv.Itoa(o.Slow)
+		in.Facts["slow_failed"] = strconv.Itoa(o.SlowFailed)
+		in.Facts["slow_unknown"] = strconv.Itoa(o.SlowUnknown)
+		for i, c := range in.Candidates {
+			switch c.ID {
+			case "latency":
+				in.Candidates[i].Limit = "优先排查能解释多数慢请求的方向。slow_requests 为达到阈值的请求数，slow_unknown 是其中业务结果未知数。"
+			case "business":
+				in.Candidates[i].Limit = "slow_failed 是慢请求中已知业务失败数。两种异常同时存在不表示发生在同一请求，重合也不能证明因果。"
+			}
+		}
 	}
 	if len(r.Application) != len(r.Samples) {
 		return in
