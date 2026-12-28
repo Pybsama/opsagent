@@ -92,6 +92,20 @@ work=$(mktemp -d)
 - **阅读顺序**　从 `discovery.routes[].reasons` 查看触发条件，再看 `rca.findings` 的观察事实和 `next_check`。可选的 `sample_index` 从 0 开始，引用同一接口 `rca.samples` 中的一个例子。没有对应样本时不提供索引。辅助观察可能未达到告警线。不要把最慢请求和另一条请求的业务失败拼成同一个故障。
 - **结论边界**　仅为完整窗口中排在前面的最多 8 个告警或观察接口生成初诊，优先告警。`discovery.rca_omitted` 非零时表示未生成初诊的告警和观察接口数，包含超出 64 行展示上限的接口。初诊不改变告警、恢复或外发内容。`root_cause` 保持 `unknown`，`missing` 列出确认根因所缺的关联证据。
 
+### 关联应用事件（开发版）
+
+仅在 VictoriaLogs 使用。确认 `message` 能区分请求完成事件，且请求和应用事件都带有同一顶层关联字段。将以下选项加到 VictoriaLogs 命令中，替换原有的历史库路径。开始前确认有权读取该服务的应用事件。
+
+```bash
+--discovery-rca --vl-trace-field trace_id --history ./linked.db
+```
+
+- **字段与时间**　支持 `trace_id`、`traceid`、`request_id`。必须指定 `--cri-request-message`，不能将 `_msg` 用作事件名称字段。`--vl-unpack-json` 仍从嵌套数据中提取请求指标，关联字段只取顶层。按请求结束时间倒推请求起点，两端各容忍 1 秒偏差，仍严格限制在同一服务、同一已结束窗口和配置的命名空间内。若请求日志记录的是开始时间，请先核对采集语义。
+- **开销**　仅当前窗存在可唯一选中的告警或观察样本时，额外发出一次只读查询，排除请求完成事件。仅投影时间、标识、级别和范围字段，最多 10,000 行、2 MiB、5 秒，另探测一行或一字节判断超限。请求查询沿用原上限。带标识的请求查询失败时丢弃该批，至多回退一次普通请求查询，此时不查应用事件。历史回填不关联。所有尝试计入 `query_stats`。
+- **结果**　`rca.application_events` 与 `rca.samples` 同序。`matched` 表示存在符合范围和时间约束的同键事件。`events` 为去重后计数，`errors` 和 `warnings` 统计对应的级别。相同标识、时间戳和归一化级别的事件合并，可能低估实际条数，合并量见 `duplicates`。`outside` 为同键但时间不符的行数。错误事件本身不能证明故障原因。
+- **缺口**　`missing_key` 表示请求标识缺失或无效，`duplicate_key` 表示多条请求复用标识，`ambiguous_sample` 表示多条请求的摘要相同。`no_match` 表示没有找到同键事件，`incomplete_keys` 表示未匹配且有应用事件缺键，`time_mismatch` 表示同键事件均在容差外。`scope_mismatch`、`capacity`、`unavailable` 分别表示范围校验失败、超限、查询不可用。不会用不完整结果归因或清除告警。
+- **覆盖率与缓存**　仅应用事件查询成功时返回 `discovery.event_coverage`。`requests` 为整窗请求数，`unique_request_keys` 为只出现一次的有效请求标识数，`shared_keys` 为其中与应用事件同键的数量，`time_aligned_keys` 还要求时间符合。`unkeyed_events` 为缺少有效标识的事件行数。关联覆盖率可用 `time_aligned_keys / requests` 计算。该统计包含未进入样本列表的请求。缓存只保留汇总与状态，不存关联标识或事件正文。重放同一窗口不自动补查，即使上次关联失败。修改关联选项或需重查时使用新历史库。
+
 ## 如何读结果
 
 | 检查项 | 约定 |
@@ -123,6 +137,14 @@ The default 5-minute UTC windows require 20 requests per route. Compare against 
 Build from source and add `--discovery-rca` to either discovery command with a new private history file. This opt-in stores up to three distinct projections per route and window, selected by maximum latency overall, among 5xx responses and among confirmed business failures. Each projection holds only duration, HTTP status and business classification. Sampling adds no queries. Keep template display disabled for sensitive paths.
 
 Up to eight current alerts or watches receive `rca` in priority order. `discovery.rca_omitted` counts active rows without a diagnosis, including those beyond the visible list. Look at `reasons` for alert triggers. Each finding explains a measurement and suggests a read-only check. Its optional zero-based `sample_index` points into that route's `rca.samples`. Counts and P95 come from the full window. Without linked traces or dependency evidence, `root_cause` stays `unknown`. Notification content is unchanged.
+
+### Application event correlation (development version)
+
+For authorized VictoriaLogs inputs with a top-level `message` request marker, add `--discovery-rca --vl-trace-field trace_id` and use a fresh private history. The join field must be a top-level `trace_id`, `traceid` or `request_id`, even when using nested JSON. The request timestamp must mark completion. A unique key must match within the request duration plus 1 second on either side, inside the same service, configured namespace and closed window.
+
+Only selected, unambiguous samples trigger a single event query (5 seconds, 10,000 rows, 2 MiB). A failed tracked request read falls back to one ordinary request read without event lookup. Backfill and cached windows skip event queries. Identifiers and event bodies stay out of history, notifications and reports. Use a new history to retry a cached gap.
+
+`rca.application_events` follows sample order. Check its state before reading counts. Repeated keys and indistinguishable samples are ambiguous. Events sharing a key, timestamp and normalized level count once. A matching error alone cannot establish the cause. Successful event reads include window-wide `discovery.event_coverage`, including requests outside the displayed samples. Divide `time_aligned_keys` by `requests` to measure coverage. Missing evidence leaves the original alert intact.
 
 ### Sparse traffic and nested logs
 

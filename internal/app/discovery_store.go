@@ -31,6 +31,8 @@ type discoveryHistogram struct {
 }
 
 type discoverySlot struct {
+	Coverage *eventCoverage         `json:",omitempty"`
+	Links    map[string][]eventLink `json:",omitempty"`
 	Routes   map[string]*discoveryHistogram
 	Bins     int
 	Capacity bool
@@ -77,13 +79,14 @@ func (h *discoveryHistogram) sample() discoverySample {
 }
 
 type discoveryStore struct {
-	rules discoveryRules
-	db    *bolt.DB
-	end   time.Time
-	width time.Duration
-	show  bool
-	rca   bool
-	delta map[int64]*discoverySlot
+	traces *traceWindow
+	rules  discoveryRules
+	db     *bolt.DB
+	end    time.Time
+	width  time.Duration
+	show   bool
+	rca    bool
+	delta  map[int64]*discoverySlot
 }
 
 func (s *discoveryStore) earliest() time.Time {

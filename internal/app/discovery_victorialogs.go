@@ -9,6 +9,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/sky-bai/opsagent/pkg/outcomes"
 	"github.com/sky-bai/opsagent/pkg/victorialogs"
 	bolt "go.etcd.io/bbolt"
 )
@@ -22,6 +23,7 @@ type queryStats struct {
 	FailedQueries int   `json:"failed_queries"`
 }
 type victoriaInput struct {
+	traceField                              string
 	unpack                                  bool
 	endText                                 string
 	end                                     time.Time
@@ -34,6 +36,7 @@ type victoriaInput struct {
 }
 
 func (v *victoriaInput) bind(fs *flag.FlagSet) {
+	singleString(fs, &v.traceField, "vl-trace-field", "仅配合 --victorialogs --discovery-rca 和 --cri-request-message，按顶层 traceid、trace_id 或 request_id 关联应用事件")
 	fs.BoolVar(&v.unpack, "vl-unpack-json", false, "在日志平台从 _msg 内的 JSON 提取结构化请求字段")
 	singleString(fs, &v.endText, "vl-end", "仅单次只读回放，指定 RFC3339 整分钟窗口终点，不可通知")
 	fs.BoolVar(&v.enabled, "victorialogs", false, "从 OPSAGENT_VICTORIALOGS_URL 只读查询接口，使用历史基线自动发现异常")
@@ -48,7 +51,7 @@ func (v *victoriaInput) bind(fs *flag.FlagSet) {
 func (c *monitorConfig) configureVictoria(fs *flag.FlagSet) error {
 	v := &c.vl
 	if !v.enabled {
-		if hasFlag(fs, "vl-unpack-json", "vl-end", "vl-service-field", "vl-delay", "vl-backfill-days", "vl-message-field", "vl-namespace", "vl-namespace-field") {
+		if hasFlag(fs, "vl-trace-field", "vl-unpack-json", "vl-end", "vl-service-field", "vl-delay", "vl-backfill-days", "vl-message-field", "vl-namespace", "vl-namespace-field") {
 			return errors.New("请配合 --victorialogs 使用 --vl-* 参数")
 		}
 		return nil
@@ -75,6 +78,9 @@ func (c *monitorConfig) configureVictoria(fs *flag.FlagSet) error {
 	if err := v.client.Validate(); err != nil {
 		return err
 	}
+	if hasFlag(fs, "vl-trace-field") && (!c.stream.rca || v.client.ValidateTracking(v.traceField) != nil) {
+		return errors.New("--vl-trace-field 需要 --discovery-rca、顶层请求事件字段 message 和独立的 traceid、trace_id 或 request_id")
+	}
 	c.stream.discover = true
 	return nil
 }
@@ -82,6 +88,9 @@ func (c *monitorConfig) configureVictoria(fs *flag.FlagSet) error {
 func (c monitorConfig) victoriaScope() string {
 	v := c.vl
 	binding := fmt.Sprintf("%s\x00%s/%s/%s/%s\x00%d\x00%d", v.client.Endpoint, v.field, v.messageField, v.namespaceField, v.namespace, v.delay, c.stream.minRequests)
+	if v.traceField != "" {
+		binding += "/events-v1=" + v.traceField
+	}
 	if v.unpack {
 		binding += "/unpack-json"
 	}
@@ -120,15 +129,30 @@ func (v victoriaInput) read(ctx context.Context, s *discoveryStore, stats *query
 	s.delta = make(map[int64]*discoverySlot)
 	for _, start := range missing {
 		s.delta[start.Unix()] = &discoverySlot{}
-		stats.Queries++
-		started := time.Now()
-		usage, err := v.client.ReadMeasured(ctx, start, start.Add(s.width), s.visit)
-		stats.ElapsedMS += time.Since(started).Milliseconds()
-		stats.Rows += usage.Rows
-		stats.Bytes += usage.Bytes
-		if err != nil {
-			stats.FailedQueries++
+		var usage victorialogs.Stats
+		var err error
+		if v.traceField != "" && start.Equal(s.end.Add(-s.width)) {
+			s.traces = newTraceWindow()
+			started := time.Now()
+			usage, err = v.client.ReadTracked(ctx, start, s.end, v.traceField, func(r outcomes.CRIRequestSample, key string) error {
+				s.traces.add(r, key)
+				return s.visit(r)
+			})
+			stats.add(started, usage, err)
+			if err == nil {
+				continue
+			}
+			if ctx.Err() != nil {
+				return "unavailable"
+			}
+			// A failed optional projection must not suppress the original
+			// alarm. Discard all partial results before one plain read.
+			s.delta[start.Unix()] = &discoverySlot{}
+			s.traces = nil
 		}
+		started := time.Now()
+		usage, err = v.client.ReadMeasured(ctx, start, start.Add(s.width), s.visit)
+		stats.add(started, usage, err)
 		if errors.Is(err, victorialogs.ErrLimit) {
 			return "capacity"
 		}
@@ -136,8 +160,18 @@ func (v victoriaInput) read(ctx context.Context, s *discoveryStore, stats *query
 			return "unavailable"
 		}
 	}
-	if ctx.Err() != nil || s.save(nil, nil) != nil {
+	if ctx.Err() != nil {
 		return "unavailable"
 	}
 	return "ready"
+}
+
+func (q *queryStats) add(started time.Time, usage victorialogs.Stats, err error) {
+	q.Queries++
+	q.ElapsedMS += time.Since(started).Milliseconds()
+	q.Rows += usage.Rows
+	q.Bytes += usage.Bytes
+	if err != nil {
+		q.FailedQueries++
+	}
 }
