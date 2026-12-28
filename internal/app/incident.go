@@ -27,6 +27,7 @@ type monitor struct {
 }
 
 type incident struct {
+	CRITailEvent string              `json:"cri_tail_event,omitempty"`
 	CRIRoutes    []incident          `json:"cri_routes,omitempty"`
 	RouteLabel   string              `json:"route_label,omitempty"`
 	Stream       *streamView         `json:"stream,omitempty"`
@@ -162,7 +163,7 @@ func (m *monitor) evaluateRound(ctx context.Context, at time.Time, samples []sou
 	if len(prior) > 0 {
 		last = prior[0]
 	}
-	e, err := m.transition(ctx, at, samples, missing, stream, last, "")
+	e, err := m.transition(ctx, at, samples, missing, stream, last, "", false)
 	if err != nil {
 		return e, err
 	}
@@ -175,7 +176,7 @@ func (m *monitor) evaluateRound(ctx context.Context, at time.Time, samples []sou
 	return e, m.journal.record(e)
 }
 
-func (m *monitor) transition(ctx context.Context, at time.Time, samples []sourceSample, missing []string, stream *streamView, last incident, label string) (incident, error) {
+func (m *monitor) transition(ctx context.Context, at time.Time, samples []sourceSample, missing []string, stream *streamView, last incident, label string, sharedWait bool) (incident, error) {
 	if err := ctx.Err(); err != nil {
 		return incident{}, err
 	}
@@ -213,6 +214,12 @@ func (m *monitor) transition(ctx context.Context, at time.Time, samples []source
 	if m.cfg.notify.Channel != "" {
 		e.NotifyStatus = "skipped"
 	}
+	// The shared reader, not any individual route, owns an unfinished
+	// record. Keep the evidence visible without spending per-route cooldown.
+	if sharedWait && !e.hasGap() {
+		e.Changed = false
+		return e, nil
+	}
 	active := e.Status == "alert" || e.Status == "incomplete"
 	cooled := e.hasGap() || e.LastAlert == nil || !at.Before(e.LastAlert.Add(m.cfg.cooldown))
 	if active {
@@ -230,11 +237,9 @@ func (m *monitor) transition(ctx context.Context, at time.Time, samples []source
 		}
 	}
 	if e.Changed {
-		var id [12]byte
-		if _, err := rand.Read(id[:]); err != nil {
+		if err := e.markChanged(); err != nil {
 			return e, err
 		}
-		e.ID = hex.EncodeToString(id[:])
 		if quiet || active && !cooled {
 			e.Pending = !quiet
 		} else if label == "" || !e.hasGap() {
@@ -263,6 +268,18 @@ func (m *monitor) transition(ctx context.Context, at time.Time, samples []source
 		return e, ctx.Err()
 	}
 	return e, nil
+}
+
+func (e *incident) markChanged() error {
+	if e.ID == "" {
+		var id [12]byte
+		if _, err := rand.Read(id[:]); err != nil {
+			return err
+		}
+		e.ID = hex.EncodeToString(id[:])
+	}
+	e.Changed = true
+	return nil
 }
 
 func (e incident) message() string {

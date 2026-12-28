@@ -130,6 +130,19 @@ watch_routes --once
 
 仅调整接口的列出顺序可以复用历史库。增删接口、改别名、改方法或路径时请使用新的 `--history`。单接口模式继续使用原来的 `stream` 字段和历史格式。若各接口需要不同的阈值、时间窗或通知渠道，请分开监控。
 
+### 多接口遇到未写完的末行
+
+以下行为适用于 `main` 上的 `--cri-routes`，v0.7.0 下载包仍按接口处理半行。单接口监控保持原行为。持续写入时，读取快照可能恰好停在一条请求记录中间。
+
+| 轮询结果 | 看板、历史与通知 |
+| --- | --- |
+| 首轮末行不完整 | 8 个接口共用文件时，全部显示 `partial` 和 `incomplete`。保留分钟趋势，`changed=false`，不新增事件、不发通知。`--once` 仍以 1 退出 |
+| 下一轮已补齐 | 按上次有效的接口状态继续判断。正常接口不会凭空出现恢复。已有告警保留冷却，新增的慢请求或 5xx 仍参与判断 |
+| 连续两轮末行不完整 | 记录一条全组事件 `cri_tail_event=partial`。已启用通知时，按共享冷却规则发送一次提醒。持续未完成时不按接口重发 |
+| 持续半行后读取完成 | `cri_tail_event=complete` 只说明日志读取已恢复。只有原渠道成功接收过共享提醒才发送补齐通知。各接口按实际指标独立判断，同轮仍可能出现业务告警 |
+
+按轮次确认，默认两次检查之间等待 5 秒。相同历史库下，`--once` 和进程重启后可继续确认。共享提醒单独使用 `--cooldown`。冷却期间持续存在的半行到期后可补发，若已经补齐，跳过这次提醒。共享提醒触发后，若补齐时还有待读批次，先保留提醒，等待追平。文件截断等历史缺口优先处理，不等待第二轮。单个样本不足、读取失败和空闲接口继续使用各自原有规则。
+
 ## 看最近 60 分钟的接口趋势
 
 在上面的多接口示例中运行 `watch_routes --dashboard 8787`，打开[只读看板](http://127.0.0.1:8787/)，在「CRI 接口趋势」选择接口，展开「查看每分钟数值」。单接口模式使用 `default` 标签。
@@ -202,6 +215,8 @@ The five-minute default window ends at the last UTC minute boundary. P95 uses an
 Each batch commits its cursor and histogram together. A partial line, unread backlog, malformed input or missing recent evidence prevents a healthy verdict. A detected archive gap produces a persistent integrity alert, suppresses regular verdicts and bypasses normal cooldown once. Preserve the files, reconcile with an independent source and start a fresh history after review. Truncation may destroy unread bytes. Normal restart deduplication cannot guarantee exactly-once external delivery across crashes.
 
 ### Multi-route monitoring
+
+On `main` after v0.7.0, the first unfinished record leaves all routes visibly incomplete and updates the minute trend without creating a transition. A second consecutive partial poll opens one shared `cri_tail_event=partial`. The monitor remembers the last business evidence across restarts using the same history. The shared notice has its own cooldown and stays open during catch-up. A `complete` tail event only confirms that the reader caught up. A completion notice goes only to the channel that received the original warning. Independent route alerts can still fire in the same report. Gaps take priority. Single-route behavior is unchanged.
 
 For [multiple routes in a single pass](#同一份日志监控多个接口), replace `--method` and `--route` with `--cri-routes 'checkout=POST /checkout,pay=POST /pay,search=GET /search'`. Use 2–8 distinct non-sensitive labels and exact method/path pairs for one service. Each batch advances a single cursor and all histograms atomically. Routes share the window, threshold, limits and process model budget. Rates, alerts, cooldowns and recoveries are independent. One archive gap generates a single shared warning. Reordering is safe. Changing the route set or labels requires a fresh history.
 

@@ -17,7 +17,7 @@ import tempfile
 from time import monotonic, sleep, time
 
 from monitor_fixture import ROUTES, WIDTH, block
-from monitor_oracle import check_round, check_trend, expected_events
+from monitor_oracle import LATENCY, check_round, check_trend, expected_events, expected_minute
 from tail_soak import ENV, SAMPLE, complete_lines, metrics, require, stop
 
 TICKS = 20
@@ -92,7 +92,6 @@ class Audit:
         self.trend = []
         self.pending = None
         self.partial_rounds = []
-        self.expected_changes = 0
 
     def accept(self, report, seen, elapsed_ms):
         routes = report["cri_routes"]
@@ -108,7 +107,7 @@ class Audit:
             end = report_end(report, self.start, self.minutes)
         require(end in (self.last, self.last + 1) and end >= 0, "missed or reversed minute")
         require(self.pending is None or end >= self.pending, "partial moved backwards")
-        check_round(report, end, end != self.last, partial=partial, resuming=self.pending is not None)
+        check_round(report, end, end != self.last, partial=partial)
         require(all(r["stream"][key] == stream[key] for r in routes
                     for key in ("backlog_bytes", "pending_files")), "different reader progress")
         require(partial or stream["backlog_bytes"] == stream["pending_files"] == 0,
@@ -121,14 +120,9 @@ class Audit:
         self.transitions.extend([end, r["route_label"], r["status"]] for r in routes if r["changed"])
         if partial:
             self.partial_rounds.append(len(self.rounds))
-        if partial or self.pending is not None:
-            # Every route changes when the shared stream becomes partial,
-            # and again when evidence returns. Count each affected route.
-            self.expected_changes += len(routes)
-        elif end != self.last:
-            prior = expected_events(self.last) if self.last >= 0 else 0
-            self.expected_changes += expected_events(end) - prior
-        require(len(self.transitions) == self.expected_changes, f"end={end}: transition count")
+        complete = self.last if partial else end
+        changes = expected_events(complete) if complete >= 0 else 0
+        require(len(self.transitions) == changes, f"end={end}: transition count")
         require(seen["incidents"] == self.incidents, f"end={end}: journal differs from transitions")
         self.rounds.append([elapsed_ms, end, stream["backlog_bytes"], stream["pending_files"]])
         self.trend = seen["cri_trend"]
@@ -165,27 +159,57 @@ def check_restart(cmd, db, port, audit):
 
 
 def check_fragment(binary):
-    """Split one seed inside a row. A restart must count all 100 rows exactly once."""
+    """Force a split at startup and another while checkout is already alerting."""
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp)
         cmd = command(binary, root) + ["--once"]
         now = time()
-        if now % 60 > 50:
+        if now % 60 > 45:
             sleep(61 - now % 60)
         start = int(time() // 60) * 60
         seed = block(start, -1, 0)
         split = 50 * WIDTH + 96
-        for i, chunk in enumerate((seed[:split], seed[split:], b"")):
+
+        def poll(chunk, partial=False):
             with (root / "orders.log").open("ab") as log:
                 require(log.write(chunk) == len(chunk), "short probe write")
             p = subprocess.run(cmd, env=ENV, capture_output=True, timeout=5)
             require(p.returncode == 1, "expected incomplete fragment or low-volume route")
             report = json.loads(p.stdout)
-            check_round(report, 0, i == 0, partial=i == 0, resuming=i == 1)
+            if partial:
+                check_round(report, 0, False, partial=True)
             for row in report["cri_routes"]:
                 stream = row["stream"]
-                require(stream["backlog_bytes"] == (96 if i == 0 else 0) and
+                require(stream["backlog_bytes"] == (96 if partial else 0) and
                         stream["pending_files"] == 0, "fragment did not drain")
+            return report
+
+        poll(seed[:split], partial=True)
+        check_round(poll(seed[split:]), 0, True)
+        check_round(poll(b""), 0, False)
+
+        # Backdate one slow checkout block into the same closed minute. The
+        # next split must neither close this alert nor re-arm it on restart.
+        alert = poll(block(start - 120, 1, 0))
+        require(alert["changed"] and alert["status"] == "alert" and
+                alert["signals"] == ["checkout · " + LATENCY], "probe did not open alert")
+        poll(seed[:split], partial=True)
+        resumed = poll(seed[split:])
+        require(resumed["status"] == "alert" and not resumed["changed"] and
+                resumed["signals"] == alert["signals"], "probe changed the active alert")
+        counts = expected_minute(-1)
+        require(len(alert["cri_routes"]) == len(resumed["cri_routes"]) == len(counts),
+                "probe route count")
+        for label, previous, row in zip(counts, alert["cri_routes"], resumed["cri_routes"]):
+            require(row["route_label"] == previous["route_label"] == label and not row["changed"] and
+                    row["status"] == previous["status"] and row["signals"] == previous["signals"],
+                    "probe caused a spurious route transition")
+            stream = row["stream"]
+            require(stream["state"] == "ready" and not stream["history_gap"] and
+                    stream["matched"] == 3 * counts[label]["matched"] and
+                    stream["slow_requests"] == (15 if label == "checkout" else
+                                                3 * counts[label]["slow_requests"]),
+                    "probe did not reconcile completed rows")
 
 
 def run(binary, minutes=10):

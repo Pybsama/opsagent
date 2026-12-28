@@ -105,7 +105,7 @@ def check_trend(points: list, start: int, end: int, *, partial=False) -> None:
             raise RuntimeError(f"end={end}: incorrect trend point ending at minute {i}")
 
 
-def check_round(report: dict, end: int, first: bool, *, partial=False, resuming=False) -> None:
+def check_round(report: dict, end: int, first: bool, *, partial=False) -> None:
     """Check a CLI report against the schedule. Raise RuntimeError on mismatch."""
     phase = _phase(end)
     if type(first) is not bool:
@@ -130,6 +130,8 @@ def check_round(report: dict, end: int, first: bool, *, partial=False, resuming=
     def incident(row, label, status, changed, signals):
         compare(row, dict(status=status, changed=changed, signals=signals,
                           ai_status="disabled", notify_status="disabled", sources=["cri"]), label)
+        if partial:
+            require(not row.get("id") and row.get("samples") in (None, []), label + ".fragment")
         missing = ["cri"] if status == "incomplete" or label == "group" else []
         require(row.get("missing", []) == missing, label + ".missing")
         for key in ("ai", "alternative", "ai_provider", "ai_model", "ai_budget", "usage",
@@ -145,13 +147,9 @@ def check_round(report: dict, end: int, first: bool, *, partial=False, resuming=
         require(isinstance(row, dict) and row.get("route_label") == label, "route label")
         status, changed, signals = _transition(label, phase, first)
         if partial:
-            status, changed, signals = "incomplete", True, []
-        elif resuming:
-            # All routes were incomplete. Idle and low-volume routes still
-            # lack evidence, but their reason for being incomplete changed.
-            changed = True
-            if status == "ok":
-                status = "recovered"
+            # A transient shared fragment is a read observation only. The
+            # next complete round still compares with the last complete one.
+            status, changed, signals = "incomplete", False, []
         incident(row, label, status, changed, signals)
         group_changed |= changed
         group_signals.extend(f"{label} · {signal}" for signal in signals)

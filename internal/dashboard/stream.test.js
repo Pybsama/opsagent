@@ -29,7 +29,7 @@ function getElementById(id) {
   return elements.get(id);
 }
 const dashboard = vm.createContext({
-  document: {getElementById, createElement: tag => new Element(tag), createElementNS: (_, tag) => new Element(tag)},
+  document: {getElementById, querySelector: getElementById, createElement: tag => new Element(tag), createElementNS: (_, tag) => new Element(tag)},
   Option: class { constructor(text, value) { this.text = text; this.value = value; } },
   AbortController, setInterval() {}, setTimeout() {}, clearTimeout() {}, fetch: () => new Promise(() => {})
 });
@@ -165,6 +165,52 @@ test("history hints prioritize the route that changed, search and status match o
   assert.equal(dashboard.matchesEvent(multi, "lookup", "incomplete"), true);
   assert.equal(dashboard.matchesEvent(multi, "orders-api", "incomplete"), true);
   assert.equal(dashboard.matchesEvent(multi, "check", "alert"), true);
+});
+
+function historyHints(record, query = "") {
+  getElementById("query").value = query;
+  vm.runInContext("row => { historyRows = [row]; render(); }", dashboard)(record);
+  getElementById("query").value = "";
+  return getElementById("events").querySelectorAll(".hint").map(h => h.textContent);
+}
+
+test("shared partial history names the log, not the first route or its notification", () => {
+  const record = {...multi, status: "incomplete", cri_tail_event: "partial", notify_status: "sent",
+    cri_routes: multi.cri_routes.map(r => ({route_label: r.route_label, status: "incomplete",
+      stream: {state: "partial"}, notify_status: "skipped"}))};
+  assert.deepEqual(historyHints(record), ["共享日志末行连续两轮未写完"]);
+  dashboard.showLatest(record);
+  dashboard.showDetail(record);
+  for (const id of ["stream", "detail"]) {
+    const panel = getElementById(id);
+    assert.match(panel.textContent, /共享日志末行连续两轮未写完/);
+    for (const row of panel.querySelectorAll(".cri-route")) {
+      assert.match(row.textContent, /等待末行写完 通知 已跳过/);
+      assert.doesNotMatch(row.textContent, /已发送/);
+    }
+  }
+  assert.match(getElementById("detail").textContent, /本轮通知汇总　已发送/);
+  dashboard.showLatest({...record, cri_tail_event: undefined});
+  assert.doesNotMatch(getElementById("stream").textContent, /连续两轮/);
+});
+
+test("completing a shared line keeps real route changes separate and clears on legacy data", () => {
+  const record = {...multi, cri_tail_event: "complete", notify_status: "failed"};
+  assert.deepEqual(historyHints(record, "lookup"), ["共享日志末行已补齐", "checkout · 告警"]);
+  const steady = {...record, cri_routes: record.cri_routes.map(r => ({...r, changed: false}))};
+  assert.deepEqual(historyHints(steady), ["共享日志末行已补齐"]);
+  dashboard.showLatest(record);
+  dashboard.showDetail(record);
+  for (const id of ["stream", "detail"]) {
+    const panel = getElementById(id);
+    assert.match(panel.textContent, /共享日志末行已补齐.*checkout 告警.*通知 发送失败/);
+    assert.doesNotMatch(panel.textContent, /已恢复/);
+  }
+  const legacy = {...steady, cri_tail_event: undefined};
+  assert.deepEqual(historyHints(legacy), ["checkout · 告警"]);
+  dashboard.showLatest(legacy);
+  dashboard.showDetail(legacy);
+  for (const id of ["stream", "detail"]) assert.doesNotMatch(getElementById(id).textContent, /共享日志/);
 });
 
 test("eight routes keep untrusted text literal, missing metrics absent and gap notices shared", () => {

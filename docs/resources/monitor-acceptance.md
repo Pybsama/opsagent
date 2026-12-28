@@ -53,8 +53,10 @@ The manual workflow defaults to 60 minutes. Choose 120 minutes to observe a full
 
 ## 写入中的半行 · Partial active records
 
+当前源码还会在已有延迟告警时再次分段写入，核对没有重复告警或虚假恢复。[八接口回归测试](../../internal/app/stream_endurance_test.go)验证重启、短暂半行和新增的 503，[共享通知测试](../../internal/app/monitor_partial_test.go)覆盖持续半行、通知失败、切换渠道、冷却和历史缺口。
+
 [一次未完成的两小时任务](https://github.com/sky-bai/opsagent/actions/runs/52144380852)在第 47 分钟读到 `partial` 后退出。验收脚本要求每轮都有完整样本，忽略了文件末行可能还没有换行符。该轮没有完成重启校验，也没有完整的资源汇总。
 
 修订后的脚本先在独立目录写入 50 行和下一行的 96 字节，然后补齐剩余数据。校验重启后恰好统计 100 行，以及再次读取不会重复计数。该探针不计入持续写入的时间和请求数。
 
-During the measured run, a partial report must show 1–159 pending bytes on all eight routes, no complete sample, no gap, no alert and an incomplete trend point. The next poll must reconcile all counts and the trend. Two consecutive partial reports, a missing completed minute, a false recovery or a changed journal fail the test. These strict timing limits apply to this writer. Each fragment and its resolution add route transitions that can overlap scheduled changes. `partial_rounds` lists zero-based indexes into `rounds`. Each journal entry may contain several route transitions.
+During the measured run, a partial report must show 1–159 pending bytes on all eight routes, no complete sample, no gap, no alert and an incomplete trend point. The next poll must reconcile all counts and the trend. Two consecutive partial reports, a missing completed minute, a false recovery or a changed journal fail the test. These strict timing limits apply to this writer. On `main` after v0.7.0 a single partial poll must leave the incident journal unchanged. The next complete poll is checked against the last fully verified business state. The probe also repeats the split with a latency alert already open. Prolonged fragments are tested separately in Go. `partial_rounds` lists zero-based indexes into `rounds`. Each journal entry may contain several route transitions.
