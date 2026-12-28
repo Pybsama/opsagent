@@ -78,6 +78,8 @@
 
 通知处理后，每次符合条件的告警变化最多复核一个接口。查看顶层 `ai_status`、`ai_reason` 和 `ai_budget`，调用沿用相同的进程预算和超时。复核结果在 `discovery.routes[].rca.review`。超时、校验失败或预算耗尽时保留本地初诊。详见[接口筛选条件、外发字段与离线测试](discovery.md#ai-复核开发版)。
 
+当 `ai_reason=invalid` 时，查看同一记录中的 `ai_validation`，无需保存提供方的回答。参见[拒绝原因与离线质量汇总](review-quality.md)。
+
 ## 预算和用量怎么读
 
 - `--ai-budget` 默认 3，允许 1–100。每个 `monitor` 进程独立计数，退出即结束。重启会获得新预算，即使用了 `--history`。定时反复启动 `--once` 也会重置预算。多实例及其他命令不共享这份额度。

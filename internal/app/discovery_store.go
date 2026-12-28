@@ -27,7 +27,8 @@ type discoveryHistogram struct {
 	Counts                     map[int]int
 	Requests, Errors           int
 	Known, Failures, Failed200 int
-	Samples                    []requestEvidence `json:",omitempty"`
+	Joint                      *slowBusinessCounts `json:",omitempty"`
+	Samples                    []requestEvidence   `json:",omitempty"`
 }
 
 type discoverySlot struct {
@@ -81,14 +82,15 @@ func (h *discoveryHistogram) sample() discoverySample {
 }
 
 type discoveryStore struct {
-	traces *traceWindow
-	rules  discoveryRules
-	db     *bolt.DB
-	end    time.Time
-	width  time.Duration
-	show   bool
-	rca    bool
-	delta  map[int64]*discoverySlot
+	traces   *traceWindow
+	rules    discoveryRules
+	db       *bolt.DB
+	end      time.Time
+	width    time.Duration
+	show     bool
+	rca      bool
+	absolute int
+	delta    map[int64]*discoverySlot
 }
 
 func (s *discoveryStore) earliest() time.Time {
@@ -127,6 +129,13 @@ func (s *discoveryStore) visit(r outcomes.CRIRequestSample) error {
 	h := slot.Routes[r.ID]
 	if s.rca {
 		h.keepSample(projectRequest(r))
+		if s.rules.business != nil {
+			if h.Requests == 1 {
+				p := s.rules.resolve(r.ID, 1, s.absolute)
+				h.Joint = &slowBusinessCounts{ThresholdMS: p.overlapThreshold()}
+			}
+			h.Joint.record(r)
+		}
 	}
 	if r.BusinessKnown {
 		h.Known++
@@ -218,6 +227,7 @@ func (s *discoveryStore) save(previous, next []byte) error {
 					}
 					if !old.Capacity {
 						total := old.Routes[id]
+						total.mergeBusiness(h)
 						total.Known += h.Known
 						total.Failures += h.Failures
 						total.Failed200 += h.Failed200

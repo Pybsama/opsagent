@@ -135,6 +135,8 @@ work=$(mktemp -d)
 
 ### AI 复核（开发版）
 
+同时启用初诊和业务码规则后，`routes[].overlap` 会统计同一请求上慢和失败的交集。参见[交叉分析、校验原因和本地质量评估](review-quality.md)。
+
 发现模式默认不调用模型。确认有权外发汇总数据并了解[提供方和费用限制](monitor-ai.md)后，可在上面的 CRI 或 VictoriaLogs 初诊命令中加 `--ai --ai-provider ollama-cloud --ai-budget 1`。必须保留 `--discovery-rca`。固定回放（`--vl-end`）和非零的 `--vl-backfill-days` 不能与 `--ai` 同用。
 
 - **何时调用**　窗口须为 `ready` 且有活动告警。告警集合发生变化或上次告警仍待发送时，需先通过通知冷却检查。处理完通知后，按报告顺序选第一个符合条件的新增告警接口（冷却结束补发时根据当前告警重新选择），最多调用一次模型。单纯排名变化、观察和恢复均不触发。
@@ -195,6 +197,8 @@ Use top-level `dependency` and `duration_ms` with operation completion timestamp
 Compare `discovery.dependency_window` with per-sample `rca.application_events[i].dependencies`. Resource readings stay window-scoped. A unique key and full containment within the actual request interval are required for timing attribution. `covered_ms` measures the union of operation intervals. A wait alone does not establish its placement. `disagreement` preserves conflicting signals. The root cause stays unconfirmed, and alerts and notifications are unchanged.
 
 ### Optional AI review (development version)
+
+Triage with a business policy includes `routes[].overlap` when available. See [overlap, validation codes and review assessment](review-quality.md#english).
 
 After checking [provider access and costs](monitor-ai.md#english), add `--ai` to either discovery command with `--discovery-rca`. Fixed replay (`--vl-end`) and nonzero `--vl-backfill-days` are incompatible with AI.
 

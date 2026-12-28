@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- [交叉分析与复核质量](docs/review-quality.md) · 按请求统计慢请求与业务失败交集，为模型校验失败提供固定原因码，并在本地评估排查优先级。Discovery can now compare overlapping failures and latency, explain rejected model replies and report agreement with a local triage heuristic.
+
 - [接口告警复核](docs/discovery.md#ai-复核开发版) · 发现模式可显式启用 `--discovery-rca --ai`，在通知处理后按汇总证据复核最多一个告警接口。Optional AI review ranks two leads for at most one eligible route per alert change. Local alerts and notifications stay unchanged.
 
 - [依赖证据](docs/discovery.md) · `--vl-dependencies` 区分单次请求与同窗资源指标，标明缺口和冲突，并合并重叠耗时。Opt in to structured MySQL, Redis and RabbitMQ evidence without double-counting overlapping operations.
