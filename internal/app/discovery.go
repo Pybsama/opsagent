@@ -33,6 +33,9 @@ func (m *monitor) discoveryRound(ctx context.Context, at time.Time) (incident, e
 	defer m.evaluateMu.Unlock()
 	c := m.cfg
 	end := at.UTC().Truncate(c.window)
+	if c.vl.enabled {
+		end = at.UTC().Add(-c.vl.delay).Truncate(c.window)
+	}
 	s := discoveryStore{db: m.journal.db, end: end, width: c.window, show: c.stream.showTemplates}
 	d := &discoveryReport{Source: "cri", Start: end.Add(-c.window), End: end, MinRequests: c.stream.minRequests, Routes: []discoveryRow{}}
 	var last incident
@@ -43,12 +46,17 @@ func (m *monitor) discoveryRound(ctx context.Context, at time.Time) (incident, e
 	if last.Discovery != nil {
 		open = last.Discovery.Open
 	}
-	v := m.consumeStream(ctx, &s, func(reader *bytes.Reader) error {
-		return outcomes.ScanCRIRequests(ctx, reader, c.service, c.criMessage, s.visit)
-	})
-	d.State = v.State
-	if v.HistoryGap || last.Discovery != nil && last.Discovery.State == "history_gap" {
-		d.State = "history_gap"
+	if c.vl.enabled {
+		d.Source = "victorialogs"
+		d.State = c.vl.read(ctx, &s)
+	} else {
+		v := m.consumeStream(ctx, &s, func(reader *bytes.Reader) error {
+			return outcomes.ScanCRIRequests(ctx, reader, c.service, c.criMessage, s.visit)
+		})
+		d.State = v.State
+		if v.HistoryGap || last.Discovery != nil && last.Discovery.State == "history_gap" {
+			d.State = "history_gap"
+		}
 	}
 	if d.State == "ready" {
 		if err := s.build(d, c.apiP95MS, open); err != nil {
@@ -116,9 +124,10 @@ func (s *discoveryStore) build(d *discoveryReport, absolute int, prior map[strin
 		open := make(map[string]int)
 		rows := make([]discoveryRow, 0, len(current.Routes))
 		for id, h := range current.Routes {
-			row := classifyDiscovery(h.sample(), days[id], recent[id], d.MinRequests, absolute)
+			sample := h.sample()
+			row := classifyDiscovery(sample, days[id], recent[id], d.MinRequests, absolute)
 			if frozen := prior[id]; frozen > 0 && (row.BaselineMS == nil || *row.BaselineMS != frozen) {
-				row = classifyAgainst(h.sample(), d.MinRequests, absolute, &frozen, "frozen", 0)
+				row = classifyAgainst(sample, d.MinRequests, absolute, &frozen, "frozen", 0)
 			}
 			row.ID, row.Method, row.Template = id, h.Method, h.Template
 			switch row.Status {
@@ -217,7 +226,7 @@ func (m *monitor) discoveryTransition(ctx context.Context, at time.Time, d *disc
 		e.Pending = true
 	}
 	recovered := e.Status == "recovered"
-	if changed || d.State != oldState || e.Status == "incomplete" && last.Status != "incomplete" || last.Status == "incomplete" && e.Status != "incomplete" || send {
+	if changed || d.State != oldState || (e.Status == "incomplete") != (last.Status == "incomplete") || send {
 		if err := e.markChanged(); err != nil {
 			return e, err
 		}

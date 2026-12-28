@@ -40,14 +40,20 @@ func (c *monitorConfig) configureStream(fs *flag.FlagSet) error {
 	s := &c.stream
 	usage := errors.New("--cri-follow 需要 --live、--cri-file、--history、--archive-prefix、--api-p95-ms 和路由（--method 配合 --route，或 --cri-routes），请检查增量参数")
 	if s.discover {
-		if !s.follow || hasFlag(fs, "method", "route", "cri-routes", "outcome-map", "ai") || c.window < 5*time.Minute || c.window > time.Hour || time.Hour%c.window != 0 || c.window%time.Minute != 0 {
-			return errors.New("--cri-discover 需要 --cri-follow、5 至 60 分钟且整除一小时的窗口，不指定路由、业务映射或 AI")
+		if !s.follow && !c.vl.enabled || hasFlag(fs, "method", "route", "cri-routes", "outcome-map", "ai") || c.window < 5*time.Minute || c.window > time.Hour || time.Hour%c.window != 0 || c.window%time.Minute != 0 {
+			return errors.New("--cri-discover 需要 --cri-follow 或 --victorialogs、5 至 60 分钟且整除一小时的窗口，不指定路由、业务映射或 AI")
 		}
 		if !hasFlag(fs, "cri-min-requests") {
 			s.minRequests = 20
 		}
 	} else if s.showTemplates {
 		return errors.New("--cri-show-templates 仅适用于 --cri-discover")
+	}
+	if s.minRequests < 1 || s.minRequests > 20_000_000 {
+		return errors.New("--cri-min-requests 必须在 1 至 20000000 之间")
+	}
+	if c.vl.enabled {
+		return nil
 	}
 	if !s.follow {
 		if hasFlag(fs, "cri-min-requests", "cri-routes", "archive-prefix", "archive-order", "max-bytes", "max-batches") {
@@ -57,9 +63,6 @@ func (c *monitorConfig) configureStream(fs *flag.FlagSet) error {
 	}
 	if s.order == "" {
 		s.order = "asc"
-	}
-	if s.minRequests < 1 || s.minRequests > 20_000_000 {
-		return errors.New("--cri-min-requests 必须在 1 至 20000000 之间")
 	}
 	if len(s.routes) == 0 && !s.discover {
 		if c.method == "" || c.route == "" {
