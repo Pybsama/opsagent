@@ -36,6 +36,8 @@ go run github.com/sky-bai/opsagent/cmd/opsagent@v0.7.0 -case slow
 
 Alternatively, [download v0.7.0](https://github.com/sky-bai/opsagent/releases/tag/v0.7.0), [verify and unpack the archive](RELEASING.md), then run `./opsagent -case slow`. See the [guide for that release](https://github.com/sky-bai/opsagent/blob/v0.7.0/docs/guide.en.md).
 
+**Source preview** · [Automatic route discovery and historical baselines](docs/discovery.md#english) for CRI files or VictoriaLogs, with P95 and HTTP 5xx alerts.
+
 **New in v0.7.0** · [Monitor 2–8 CRI routes in one pass](docs/cri-follow.md#multi-route-monitoring) with independent alerts and recovery.
 
 **CRI monitoring** · [Monitor a growing CRI log](docs/cri-follow.md#english) with rolling P95, slow request and 5xx rates, and persistent gap warnings.
