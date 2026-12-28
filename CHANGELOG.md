@@ -2,11 +2,13 @@
 
 ## Unreleased
 
+- [接口告警复核](docs/discovery.md#ai-复核开发版) · 发现模式可显式启用 `--discovery-rca --ai`，在通知处理后按汇总证据复核最多一个告警接口。Optional AI review ranks two leads for at most one eligible route per alert change. Local alerts and notifications stay unchanged.
+
 - [依赖证据](docs/discovery.md) · `--vl-dependencies` 区分单次请求与同窗资源指标，标明缺口和冲突，并合并重叠耗时。Opt in to structured MySQL, Redis and RabbitMQ evidence without double-counting overlapping operations.
 
 - [应用事件关联](docs/discovery.md) · 发现模式可选 `--vl-trace-field`，按服务、窗口与请求标识核对应用事件，报告关联覆盖率和证据缺口。VictoriaLogs can optionally correlate application events with selected samples and report coverage without retaining identifiers.
 
-- [接口初诊](docs/discovery.md) · 新增 `monitor --discovery-rca`，在独立历史库中保留有限请求摘要，展示异常事实、证据缺口和下一步检查。Opt in to local triage for CRI or VictoriaLogs discovery with a fresh history file. No additional queries or model calls.
+- [接口初诊](docs/discovery.md) · 新增 `monitor --discovery-rca`，在独立历史库中保留有限请求摘要，展示异常事实、证据缺口和下一步检查。Opt in to local triage for CRI or VictoriaLogs discovery with a fresh history file. Local triage alone adds no queries or model calls.
 
 ## v0.8.0
 

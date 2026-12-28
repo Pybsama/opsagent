@@ -27,7 +27,7 @@ type streamConfig struct {
 
 func (s *streamConfig) bind(fs *flag.FlagSet) {
 	fs.BoolVar(&s.discover, "cri-discover", false, "自动发现接口，按完整时间窗比较历史 P95，默认满 20 条评估 P95，低流量另行分级")
-	fs.BoolVar(&s.rca, "discovery-rca", false, "发现模式按接口保留有限样本，为前 8 个告警或观察接口生成本地初诊，需独立历史库，不调用模型")
+	fs.BoolVar(&s.rca, "discovery-rca", false, "发现模式按接口保留有限样本，为前 8 个告警或观察接口生成本地初诊，需独立历史库，另加 --ai 才允许云端复核")
 	fs.BoolVar(&s.showTemplates, "cri-show-templates", false, "仅用于已确认无敏感信息的路径，允许发现模式在本地显示和保存归一化模板")
 	fs.BoolVar(&s.follow, "cri-follow", false, "增量监控 CRI 路由，检查点与分钟统计保存到 --history，默认每 5 秒读取")
 	fs.IntVar(&s.minRequests, "cri-min-requests", 1, "每个滚动窗口评估 P95 告警与恢复所需的最少匹配请求数，1 至 20000000，指定路由时不影响 5xx 或业务失败告警，发现模式也限制 5xx")
@@ -42,8 +42,11 @@ func (c *monitorConfig) configureStream(fs *flag.FlagSet) error {
 	s := &c.stream
 	usage := errors.New("--cri-follow 需要 --live、--cri-file、--history、--archive-prefix、--api-p95-ms 和路由（--method 配合 --route，或 --cri-routes），请检查增量参数")
 	if s.discover {
-		if !s.follow && !c.vl.enabled || hasFlag(fs, "method", "route", "cri-routes", "outcome-map", "ai") || c.window < 5*time.Minute || c.window > time.Hour || time.Hour%c.window != 0 || c.window%time.Minute != 0 {
-			return errors.New("--cri-discover 需要 --cri-follow 或 --victorialogs、5 至 60 分钟且整除一小时的窗口，不指定固定路由、--outcome-map 或 AI")
+		if c.ai && (!s.rca || !c.vl.end.IsZero() || c.vl.days > 0) {
+			return errors.New("发现模式的 --ai 需要 --discovery-rca，不能用于固定时间或历史回查")
+		}
+		if !s.follow && !c.vl.enabled || hasFlag(fs, "method", "route", "cri-routes", "outcome-map") || c.window < 5*time.Minute || c.window > time.Hour || time.Hour%c.window != 0 || c.window%time.Minute != 0 {
+			return errors.New("--cri-discover 需要 --cri-follow 或 --victorialogs、5 至 60 分钟且整除一小时的窗口，不指定固定路由或 --outcome-map")
 		}
 		if !hasFlag(fs, "cri-min-requests") {
 			s.minRequests = 20

@@ -16,8 +16,14 @@ var openAIRank = cloudProvider{
 func rankSchema(in rcaInput) map[string]any {
 	ids := make([]string, 0, len(in.Candidates))
 	var sources []string
+	counters := []string{""}
 	for _, c := range in.Candidates {
 		ids = append(ids, c.ID)
+		for _, ref := range c.Counter {
+			if !slices.Contains(counters, ref) {
+				counters = append(counters, ref)
+			}
+		}
 		for _, s := range c.Support {
 			if !slices.Contains(sources, s) {
 				sources = append(sources, s)
@@ -32,7 +38,7 @@ func rankSchema(in rcaInput) map[string]any {
 	return map[string]any{
 		"type": "object", "additionalProperties": false,
 		"properties": map[string]any{
-			"primary": enum(ids...), "evidence": enum(sources...), "counter": enum(""), "incident_id": enum(""), "alternative": enum(alternative...),
+			"primary": enum(ids...), "evidence": enum(sources...), "counter": enum(counters...), "incident_id": enum(""), "alternative": enum(alternative...),
 		},
 		"required": []string{"primary", "evidence", "counter", "incident_id", "alternative"},
 	}

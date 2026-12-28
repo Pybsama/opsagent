@@ -311,6 +311,15 @@ func (m *monitor) discoveryTransition(ctx context.Context, at time.Time, d *disc
 	if recovered {
 		e.OpenNotice = ""
 	}
+	// Deliver the local alert first. Ranking never gates notification,
+	// alters the open set, or changes the cooldown or recovery state.
+	if m.cfg.ai && m.cfg.stream.rca {
+		e.AIStatus, e.AIThinking = "skipped", m.cfg.thinking
+		if send && active && d.State == "ready" {
+			m.reviewDiscovery(ctx, &e, prior, last.Pending)
+		}
+		e.AIBudget = m.budget.snapshot(m.cfg.budget, m.cfg.outputLimit())
+	}
 	return e, ctx.Err()
 }
 
