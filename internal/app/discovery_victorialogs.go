@@ -23,6 +23,7 @@ type queryStats struct {
 	FailedQueries int   `json:"failed_queries"`
 }
 type victoriaInput struct {
+	dependencies                            bool
 	traceField                              string
 	unpack                                  bool
 	endText                                 string
@@ -36,6 +37,7 @@ type victoriaInput struct {
 }
 
 func (v *victoriaInput) bind(fs *flag.FlagSet) {
+	fs.BoolVar(&v.dependencies, "vl-dependencies", false, "配合 --vl-trace-field 使用结构化依赖证据，区分同窗资源压力和请求内耗时")
 	singleString(fs, &v.traceField, "vl-trace-field", "仅配合 --victorialogs --discovery-rca 和 --cri-request-message，按顶层 traceid、trace_id 或 request_id 关联应用事件")
 	fs.BoolVar(&v.unpack, "vl-unpack-json", false, "在日志平台从 _msg 内的 JSON 提取结构化请求字段")
 	singleString(fs, &v.endText, "vl-end", "仅单次只读回放，指定 RFC3339 整分钟窗口终点，不可通知")
@@ -51,7 +53,7 @@ func (v *victoriaInput) bind(fs *flag.FlagSet) {
 func (c *monitorConfig) configureVictoria(fs *flag.FlagSet) error {
 	v := &c.vl
 	if !v.enabled {
-		if hasFlag(fs, "vl-trace-field", "vl-unpack-json", "vl-end", "vl-service-field", "vl-delay", "vl-backfill-days", "vl-message-field", "vl-namespace", "vl-namespace-field") {
+		if hasFlag(fs, "vl-dependencies", "vl-trace-field", "vl-unpack-json", "vl-end", "vl-service-field", "vl-delay", "vl-backfill-days", "vl-message-field", "vl-namespace", "vl-namespace-field") {
 			return errors.New("请配合 --victorialogs 使用 --vl-* 参数")
 		}
 		return nil
@@ -81,6 +83,9 @@ func (c *monitorConfig) configureVictoria(fs *flag.FlagSet) error {
 	if hasFlag(fs, "vl-trace-field") && (!c.stream.rca || v.client.ValidateTracking(v.traceField) != nil) {
 		return errors.New("--vl-trace-field 需要 --discovery-rca、顶层请求事件字段 message 和独立的 traceid、trace_id 或 request_id")
 	}
+	if v.dependencies && (!c.stream.rca || v.client.ValidateDependencies(v.traceField) != nil) {
+		return errors.New("--vl-dependencies 需要 --discovery-rca、--vl-trace-field 和互不冲突的字段名")
+	}
 	c.stream.discover = true
 	return nil
 }
@@ -90,6 +95,9 @@ func (c monitorConfig) victoriaScope() string {
 	binding := fmt.Sprintf("%s\x00%s/%s/%s/%s\x00%d\x00%d", v.client.Endpoint, v.field, v.messageField, v.namespaceField, v.namespace, v.delay, c.stream.minRequests)
 	if v.traceField != "" {
 		binding += "/events-v1=" + v.traceField
+	}
+	if v.dependencies {
+		binding += "/dependencies-v1"
 	}
 	if v.unpack {
 		binding += "/unpack-json"
