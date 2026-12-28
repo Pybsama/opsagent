@@ -17,6 +17,8 @@ import (
 const maxDiscoveryRCA = 8
 
 type discoveryReport struct {
+	EventCoverage *eventCoverage `json:"event_coverage,omitempty"`
+
 	RCAOmitted  int            `json:"rca_omitted,omitempty"`
 	WatchCount  int            `json:"watch_count"`
 	QueryStats  *queryStats    `json:"query_stats,omitempty"`
@@ -68,9 +70,24 @@ func (m *monitor) discoveryRound(ctx context.Context, at time.Time) (incident, e
 			d.State = "history_gap"
 		}
 	}
+	// VictoriaLogs windows are staged until classification. Persist safe
+	// event summaries and baseline inputs together, never live trace keys.
+	pending := c.vl.enabled && d.State == "ready" && len(s.delta) > 0
 	if d.State == "ready" {
 		if err := s.build(d, c.apiP95MS, open); err != nil {
 			return incident{}, err
+		}
+	}
+	if pending {
+		if slot := s.delta[d.Start.Unix()]; slot != nil && c.vl.traceField != "" && d.State == "ready" {
+			slot.Links = c.vl.correlate(ctx, s.traces, d)
+			slot.Coverage = d.EventCoverage
+		}
+		if err := ctx.Err(); err != nil {
+			return incident{}, err
+		}
+		if s.save(nil, nil) != nil {
+			d = &discoveryReport{Source: d.Source, Start: d.Start, End: d.End, MinRequests: d.MinRequests, QueryStats: d.QueryStats, State: "unavailable", Routes: []discoveryRow{}}
 		}
 	}
 	if d.State != "ready" {
@@ -93,7 +110,13 @@ func (m *monitor) discoveryRound(ctx context.Context, at time.Time) (incident, e
 func (s *discoveryStore) build(d *discoveryReport, absolute int, prior map[string]int) error {
 	return s.db.View(func(tx *bolt.Tx) error {
 		b := tx.Bucket([]byte(discoveryBucket))
-		current, err := loadSlot(b, d.Start.Unix())
+		lookup := func(start int64) (*discoverySlot, error) {
+			if slot := s.delta[start]; slot != nil {
+				return slot, nil
+			}
+			return loadSlot(b, start)
+		}
+		current, err := lookup(d.Start.Unix())
 		if err != nil {
 			return err
 		}
@@ -108,7 +131,7 @@ func (s *discoveryStore) build(d *discoveryReport, absolute int, prior map[strin
 		history := func(step time.Duration) (map[string][]discoverySample, error) {
 			out := make(map[string][]discoverySample)
 			for i := 1; i <= discoveryDays; i++ {
-				slot, err := loadSlot(b, d.Start.Add(-time.Duration(i)*step).Unix())
+				slot, err := lookup(d.Start.Add(-time.Duration(i) * step).Unix())
 				if err != nil {
 					return nil, err
 				}
@@ -189,6 +212,7 @@ func (s *discoveryStore) build(d *discoveryReport, absolute int, prior map[strin
 		d.Open, d.RouteCount, d.AlertCount = open, len(rows), len(open)-len(d.Unresolved)
 		d.Routes = rows[:min(64, len(rows))]
 		if s.rca {
+			d.EventCoverage = current.Coverage
 			// Current alerts and watches sort before all other rows. Include
 			// only evidence from this closed window, never from the baseline.
 			active := d.AlertCount + d.WatchCount
@@ -198,6 +222,7 @@ func (s *discoveryStore) build(d *discoveryReport, absolute int, prior map[strin
 				row.RCA = diagnoseDiscovery(*row, current.Routes[row.ID].Samples)
 				if row.RCA != nil {
 					d.RCAOmitted--
+					row.RCA.withEvents(current.Links[row.ID])
 				}
 			}
 		}

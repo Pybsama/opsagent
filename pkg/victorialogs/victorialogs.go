@@ -50,6 +50,7 @@ const (
 var (
 	// ErrLimit means a row count, line or byte limit was exceeded.
 	ErrLimit      = errors.New("victorialogs: result exceeds limit, shorten the window")
+	errWindow     = errors.New("victorialogs: need a visitor and aligned 1-60 minute window")
 	errConfig     = errors.New("victorialogs: invalid base URL, bearer token or field")
 	errRead       = errors.New("victorialogs: query failed or incomplete")
 	errData       = errors.New("victorialogs: invalid request row or time outside window")
@@ -113,6 +114,57 @@ func (c Config) Validate() error {
 		func(outcomes.CRIRequestSample) error { return nil })
 }
 
+// ValidateTracking checks a request configuration and its top-level join key.
+// Restrict the key to application logs and keep it out of all unpack targets.
+func (c Config) ValidateTracking(field string) error {
+	if err := c.Validate(); err != nil {
+		return err
+	}
+	switch field {
+	case "traceid", "trace_id", "request_id":
+	default:
+		return errConfig
+	}
+	root, leaf := c.businessFields()
+	if c.Message == "" || c.MessageField == "_msg" || c.reservedField(field) ||
+		strings.EqualFold(field, root) || strings.EqualFold(field, leaf) {
+		return errConfig
+	}
+	// The event query also projects its scope and level. Require distinct
+	// names even when using the implicit service field.
+	service := c.Field
+	if service == "" {
+		service = "service"
+	}
+	if strings.EqualFold(service, c.NamespaceField) {
+		return errConfig
+	}
+	for _, name := range []string{service, c.NamespaceField} {
+		switch strings.ToLower(name) {
+		case "", "service":
+			continue
+		case "level", "traceid", "trace_id", "request_id", "request", "response", "body", "headers":
+			return errConfig
+		}
+		if (Config{}).reservedField(name) {
+			return errConfig
+		}
+	}
+	return nil
+}
+
+// Reject common sentinels so unrelated rows cannot join on a missing ID.
+func validTrace(value string) bool {
+	if !namespaceName.MatchString(value) || strings.Trim(value, "0-_.") == "" {
+		return false
+	}
+	switch strings.ToLower(value) {
+	case "unknown", "none", "null", "nil", "undefined", "na", "n.a.", "missing", "unset", "false", "true":
+		return false
+	}
+	return true
+}
+
 func (c Config) reservedField(name string) bool {
 	switch strings.ToLower(name) {
 	case "method", "path", "route", "status", "duration", "duration_ms", "message", "service":
@@ -139,7 +191,11 @@ func (c Config) requestFields() (path, duration string) {
 	return "route", "duration_ms"
 }
 
-func (c Config) query(start, end time.Time) string {
+func (c Config) query(start, end time.Time, traceField string) string {
+	trace := ""
+	if traceField != "" {
+		trace = "," + traceField
+	}
 	field := c.Field
 	if field == "" {
 		field = "service"
@@ -167,7 +223,7 @@ func (c Config) query(start, end time.Time) string {
 		}
 		// Remove unrelated top-level fields first so a missing JSON key
 		// cannot inherit an unrelated value with the same name.
-		q += " | fields _time,_msg | unpack_json from _msg fields (" + unpack + ")"
+		q += " | fields _time,_msg" + trace + " | unpack_json from _msg fields (" + unpack + ")"
 	} else if root != "" {
 		q += " | delete " + leaf
 	}
@@ -178,6 +234,7 @@ func (c Config) query(start, end time.Time) string {
 	if leaf != "" {
 		q += "," + leaf
 	}
+	q += trace
 	// The HTTP API's end is exclusive. Request one extra row so a capped
 	// response can't be mistaken for a complete window.
 	args := url.Values{
@@ -200,26 +257,60 @@ func (c Config) Read(ctx context.Context, start, end time.Time, visit func(outco
 // and Rows counts lines consumed, including an invalid or excess row.
 func (c Config) ReadMeasured(ctx context.Context, start, end time.Time, visit func(outcomes.CRIRequestSample) error) (Stats, error) {
 	var stats Stats
-	err := c.read(ctx, start, end, visit, &stats)
+	if visit == nil {
+		return stats, errWindow
+	}
+	err := c.read(ctx, start, end, "", func(ctx context.Context, body io.Reader) error {
+		return c.scan(ctx, body, start, end, visit, &stats)
+	})
 	return stats, err
 }
 
-func (c Config) read(ctx context.Context, start, end time.Time, visit func(outcomes.CRIRequestSample) error, stats *Stats) error {
+// ReadTracked is ReadMeasured with an ephemeral top-level identifier. Missing
+// or invalid identifiers arrive as "". Never persist or log the second argument.
+// As with ReadMeasured, discard all callback results on any error.
+func (c Config) ReadTracked(ctx context.Context, start, end time.Time, field string, visit func(outcomes.CRIRequestSample, string) error) (Stats, error) {
+	var stats Stats
+	if field == "" {
+		return stats, errConfig
+	}
+	if visit == nil {
+		return stats, errWindow
+	}
+	err := c.read(ctx, start, end, field, func(ctx context.Context, body io.Reader) error {
+		return c.scanTracked(ctx, body, start, end, field, visit, &stats)
+	})
+	return stats, err
+}
+
+func (c Config) read(ctx context.Context, start, end time.Time, field string, consume func(context.Context, io.Reader) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := c.Validate(); err != nil {
+	if field != "" {
+		if err := c.ValidateTracking(field); err != nil {
+			return err
+		}
+	} else if err := c.Validate(); err != nil {
 		return err
 	}
 	start, end = start.UTC(), end.UTC()
-	if visit == nil || start.IsZero() || start.Year() < 1 || end.Year() > 9999 ||
+	if start.IsZero() || start.Year() < 1 || end.Year() > 9999 ||
 		start != start.Truncate(time.Minute) || end != end.Truncate(time.Minute) ||
 		end.Sub(start) < time.Minute || end.Sub(start) > time.Hour {
-		return errors.New("victorialogs: need a visitor and aligned 1-60 minute window")
+		return errWindow
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.query(start, end), nil)
+	return c.fetch(ctx, c.query(start, end, field), func(body io.Reader) error {
+		return consume(ctx, body)
+	})
+}
+
+// fetch sends a query built from a validated config. The caller bounds the
+// entire operation with ctx and consumes the response before fetch returns.
+func (c Config) fetch(ctx context.Context, endpoint string, consume func(io.Reader) error) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return errConfig
 	}
@@ -253,13 +344,27 @@ func (c Config) read(ctx context.Context, start, end time.Time, visit func(outco
 	if resp.ContentLength > applog.MaxBytes {
 		return ErrLimit
 	}
-	return c.scan(ctx, resp.Body, start, end, visit, stats)
+	limited := &io.LimitedReader{R: resp.Body, N: applog.MaxBytes + 1}
+	err = consume(limited)
+	if limited.N == 0 {
+		return ErrLimit
+	}
+	return err
 }
 
 func (c Config) scan(ctx context.Context, body io.Reader, start, end time.Time, visit func(outcomes.CRIRequestSample) error, stats *Stats) error {
+	return c.scanTracked(ctx, body, start, end, "", func(s outcomes.CRIRequestSample, _ string) error {
+		return visit(s)
+	}, stats)
+}
+
+func (c Config) scanTracked(ctx context.Context, body io.Reader, start, end time.Time, traceField string, visit func(outcomes.CRIRequestSample, string) error, stats *Stats) error {
 	path, duration := c.requestFields()
 	_, leaf := c.businessFields()
-	type decision struct{ known, failed bool }
+	type decision struct {
+		known, failed bool
+		trace         string
+	}
 	var decisions []decision
 	limited := &io.LimitedReader{R: body, N: applog.MaxBytes + 1}
 	defer func() { stats.Bytes = applog.MaxBytes + 1 - limited.N }()
@@ -283,15 +388,18 @@ func (c Config) scan(ctx context.Context, body io.Reader, start, end time.Time, 
 		if stats.Rows > maxRows {
 			return ErrLimit
 		}
-		fields := decodeRow(line, path, duration, leaf)
+		fields := decodeRow(line, path, duration, leaf, traceField)
 		at, err := time.Parse(time.RFC3339Nano, fields["_time"])
 		if err != nil || at.Before(start) || !at.Before(end) || fields["method"] == "" ||
 			fields[path] == "" || fields["status"] == "" || fields[duration] == "" {
 			return errData
 		}
-		if c.Business != nil {
-			known, failed := c.Business.Classify(fields[leaf])
-			decisions = append(decisions, decision{known, failed})
+		if c.Business != nil || traceField != "" {
+			d := decision{trace: fields[traceField]}
+			if c.Business != nil {
+				d.known, d.failed = c.Business.Classify(fields[leaf])
+			}
+			decisions = append(decisions, d)
 		}
 		route, _, _ := strings.Cut(fields[path], "?")
 		payload := map[string]any{
@@ -311,20 +419,21 @@ func (c Config) scan(ctx context.Context, body io.Reader, start, end time.Time, 
 			return ErrLimit
 		}
 	}
-	// Each generated CRI line is a matching request. Carry only its two
-	// classification flags across conversion, never the raw business code.
-	if c.Business != nil {
-		next := visit
-		visit = func(s outcomes.CRIRequestSample) error {
-			if len(decisions) == 0 {
-				return errData
-			}
-			s.BusinessKnown, s.BusinessFailed = decisions[0].known, decisions[0].failed
-			decisions = decisions[1:]
-			return next(s)
+	// Keep join keys and classification flags in row order, outside the
+	// generated CRI payload and the sample. Never carry raw business codes.
+	apply := func(s outcomes.CRIRequestSample) error {
+		if c.Business == nil && traceField == "" {
+			return visit(s, "")
 		}
+		if len(decisions) == 0 {
+			return errData
+		}
+		d := decisions[0]
+		decisions = decisions[1:]
+		s.BusinessKnown, s.BusinessFailed = d.known, d.failed
+		return visit(s, d.trace)
 	}
-	if err := outcomes.ScanCRIRequests(ctx, &batch, c.Service, c.Message, visit); err != nil {
+	if err := outcomes.ScanCRIRequests(ctx, &batch, c.Service, c.Message, apply); err != nil {
 		return err
 	}
 	if len(decisions) != 0 {
@@ -336,7 +445,7 @@ func (c Config) scan(ctx context.Context, body io.Reader, start, end time.Time, 
 // VictoriaLogs encodes field values as strings. Also accept JSON numbers for
 // numeric fields without rounding or changing their original spelling.
 // Reject duplicate fields and anything outside the requested projection.
-func decodeRow(line []byte, path, duration, leaf string) map[string]string {
+func decodeRow(line []byte, path, duration, leaf, traceField string) map[string]string {
 	if !utf8.Valid(line) {
 		return nil
 	}
@@ -351,6 +460,20 @@ func decodeRow(line []byte, path, duration, leaf string) map[string]string {
 		name, ok := key.(string)
 		if _, seen := fields[name]; err != nil || !ok || seen || name == "" {
 			return nil
+		}
+		if name == traceField {
+			// A non-string ID is unusable. Consume the entire JSON value so
+			// nested keys never become top-level request or tracking fields.
+			var value any
+			if d.Decode(&value) != nil {
+				return nil
+			}
+			trace, _ := value.(string)
+			if !validTrace(trace) {
+				trace = ""
+			}
+			fields[name] = trace
+			continue
 		}
 		switch name {
 		case "_time", "method", path, "status", duration, leaf:

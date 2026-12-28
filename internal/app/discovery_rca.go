@@ -6,10 +6,11 @@ import (
 )
 
 type discoveryRCA struct {
-	RootCause string             `json:"root_cause"`
-	Missing   []string           `json:"missing"`
-	Samples   []requestEvidence  `json:"samples"`
-	Findings  []discoveryFinding `json:"findings"`
+	Application []eventLink        `json:"application_events,omitempty"`
+	RootCause   string             `json:"root_cause"`
+	Missing     []string           `json:"missing"`
+	Samples     []requestEvidence  `json:"samples"`
+	Findings    []discoveryFinding `json:"findings"`
 }
 
 type discoveryFinding struct {
