@@ -462,7 +462,85 @@ function hasBusinessCodes(r) {
   return r.policy?.business_enabled ?? (r.business_known != null);
 }
 
-function discoveryEvidence(r, columns) {
+const reviewNames = {
+  latency: "请求耗时", http: "HTTP 错误", business: "业务失败", application: "应用错误",
+  mysql: "MySQL", redis: "Redis", rabbitmq: "RabbitMQ"
+};
+
+function reviewName(key) {
+  return Object.hasOwn(reviewNames, key) ? reviewNames[key] : "未知方向";
+}
+
+function sampleSummary(sample, link) {
+  const business = {success: "成功", failure: "失败"};
+  const parts = [validCount(sample?.duration_ms) ? sample.duration_ms + " ms" : "耗时未知",
+    validCount(sample?.status) && sample.status >= 100 && sample.status <= 599 ? "HTTP " + sample.status : "状态未知",
+    "业务" + (Object.hasOwn(business, sample?.business) ? business[sample.business] : "未知")];
+  if (!link) return parts.join(" · ");
+  if (link.state !== "matched") return parts.join(" · ") + " · 事件未可靠关联";
+  if (validCount(link.errors)) parts.push("关联错误 " + link.errors + " 次");
+  const deps = link.dependencies;
+  for (const kind of ["mysql", "redis", "rabbitmq"]) {
+    const item = deps?.by_kind?.[kind];
+    if (!item || item.state === "missing") continue;
+    const times = [];
+    if (validCount(item.max_ms)) times.push("最长调用 " + item.max_ms + " ms");
+    if (validCount(item.max_wait_ms)) times.push("最长等待 " + item.max_wait_ms + " ms");
+    if (Array.isArray(deps.disagreement) && deps.disagreement.includes(kind)) times.push("与窗口信号不一致");
+    if (times.length) parts.push(reviewName(kind) + " " + times.join("，"));
+  }
+  return parts.join(" · ");
+}
+
+function diagnosisPanel(r, expanded) {
+  const a = r.rca;
+  const samples = Array.isArray(a.samples) ? a.samples.slice(0, 3) : [];
+  const panel = node("details", null, "route-diagnosis");
+  panel.dataset.route = r.id;
+  panel.open = expanded;
+  const summary = node("summary", "排查证据 · " + samples.length + " 条样本");
+  summary.append(node("span", "根因待确认", "incomplete"));
+  panel.append(summary);
+  function line(name, value, tone) {
+    if (typeof value !== "string" || !value.trim()) return;
+    const row = node("div", null, "diagnosis-line");
+    row.append(node("strong", name, tone), node("span", value));
+    panel.append(row);
+  }
+  const o = r.overlap;
+  if (o && [o.threshold_ms, o.slow, o.slow_failed, o.slow_unknown, r.requests].every(validCount) &&
+      o.threshold_ms > 0 && o.slow <= r.requests && o.slow_failed + o.slow_unknown <= o.slow) {
+    line("整窗交集", "≥ " + o.threshold_ms + " ms 的 " + o.slow + " 次请求中，业务失败 " +
+      o.slow_failed + " 次，结果未知 " + o.slow_unknown + " 次。");
+  }
+  for (const f of Array.isArray(a.findings) ? a.findings : []) {
+    const index = f?.sample_index;
+    const ref = validCount(index) && index < samples.length ? " · 样本 " + (index + 1) : "";
+    line("观察" + ref, f?.observation);
+    line("只读核查", f?.next_check, "check-label");
+  }
+  if (samples.length) {
+    panel.append(node("small", "样本仅作举例，比例按整个窗口统计。调用和等待可能重叠。", "muted"));
+    samples.forEach((s, i) => line("样本 " + (i + 1), sampleSummary(s, a.application_events?.[i])));
+  }
+  for (const gap of Array.isArray(a.missing) ? a.missing : []) line("证据缺口", gap, "incomplete");
+  const v = a.review;
+  if (v?.primary) {
+    line("AI 建议", "优先核实" + reviewName(v.primary) + (v.alternative ? "，备选为" + reviewName(v.alternative) : "") + "。");
+    const refs = {p95_ms: "当前 P95", errors_5xx: "HTTP 5xx 数", business_failures: "业务失败数",
+      samples_with_errors: "关联错误样本数", mysql_slow_samples: "MySQL 慢样本数",
+      redis_slow_samples: "Redis 慢样本数", rabbitmq_slow_samples: "RabbitMQ 慢样本数"};
+    if (Object.hasOwn(refs, v.evidence)) line("引用证据", refs[v.evidence]);
+    if (v.counter) line("相反信号", "样本与窗口信号有差异，请分别核实。", "incomplete");
+    line("下一步", v.next_check, "check-label");
+    const status = v.assessment?.status;
+    const verdict = {aligned: "与本地优先级一致", disagrees: "与本地优先级不一致，请复核交集", inconclusive: "证据不足，无法比较优先级"};
+    if (Object.hasOwn(verdict, status)) line("规则对照", verdict[status] + "。此对照不能确认根因。", status === "disagrees" ? "incomplete" : "");
+  }
+  return panel;
+}
+
+function discoveryEvidence(r, columns, expanded) {
   const policy = r.policy;
   const sampled = validCount(r.requests) && r.requests > 0;
   // Slow requests use total traffic. Business failures use only known return codes.
@@ -506,6 +584,7 @@ function discoveryEvidence(r, columns) {
     if (policy.business_enabled) threshold("业务失败率", policy.business_percent, "%");
     if (limits.length) cell.append(node("small", (policy.custom ? "自定义阈值" : "默认阈值") + " · " + limits.join(" · ")));
   }
+  if (r.rca) cell.append(diagnosisPanel(r, expanded));
   row.append(cell);
   return row;
 }
@@ -548,7 +627,7 @@ function discoveryRow(r, headers) {
   return row;
 }
 
-function discoveryBlock(d, heading) {
+function discoveryBlock(d, heading, aiStatus, expanded = new Set()) {
   const panel = node("section", null, "discovery");
   const title = node("div", null, "line");
   title.append(node(heading, "接口发现 · " + label(sources, d.source)),
@@ -571,6 +650,10 @@ function discoveryBlock(d, heading) {
     meta.append(node("strong", "仅观察 " + d.watch_count + " 个", d.watch_count ? "incomplete" : ""));
   }
   panel.append(title, meta);
+  if (validCount(d.rca_omitted) && d.rca_omitted > 0) {
+    panel.append(node("p", d.rca_omitted + " 个告警或观察接口缺少诊断样本，仍保留窗口统计。", "incomplete"));
+  }
+  if (aiStatus === "fallback") panel.append(node("p", "AI 复核未通过或不可用，保留本地规则和告警。", "incomplete"));
   if (d.query_stats) panel.append(queryCost(d.query_stats));
   const pending = unresolvedIDs(d);
   if (pending.length) {
@@ -578,7 +661,7 @@ function discoveryBlock(d, heading) {
     panel.append(node("p", pending.length + " 个接口的先前告警尚未解除，仍需足够证据确认恢复。涉及 " + ids, "missing"));
   }
   if (!rows.length) return panel;
-  const enhanced = r => r.policy || r.confidence || r.max_ms != null || r.slow_requests != null || r.business_known != null;
+  const enhanced = r => r.rca || r.policy || r.confidence || r.max_ms != null || r.slow_requests != null || r.business_known != null;
   if (rows.some(enhanced)) {
     let note = "样本置信度按请求数分级（低 < 5，中 5–19，高 ≥ 20），不代表故障概率。仅观察不会触发新告警。— 表示数据不足。";
     if (rows.some(hasBusinessCodes)) note += "业务失败按已知返回码展示，告警比例按全部请求计算。HTTP 200 也可能业务失败。";
@@ -604,7 +687,7 @@ function discoveryBlock(d, heading) {
   const body = node("tbody");
   for (const r of rows) {
     body.append(discoveryRow(r, headers));
-    if (enhanced(r)) body.append(discoveryEvidence(r, headers.length));
+    if (enhanced(r)) body.append(discoveryEvidence(r, headers.length, expanded.has(r.id)));
   }
   table.append(head, body);
   const list = node("div", null, "discovery-list");
@@ -621,6 +704,7 @@ function showLatest(latest) {
   const summary = bar.querySelector("summary");
   const evidence = byID("evidence");
   const stream = byID("stream");
+  const expanded = new Set([...stream.querySelectorAll(".route-diagnosis")].filter(el => el.open).map(el => el.dataset.route));
   const offset = stream.querySelector(".discovery-list")?.scrollTop;
   const routes = routesOf(latest);
   if (routes.length) {
@@ -634,7 +718,7 @@ function showLatest(latest) {
   } else if (latest?.stream) stream.replaceChildren(streamBlock(latest.stream, "h2"));
   else stream.replaceChildren();
   if (latest?.discovery) {
-    stream.append(discoveryBlock(latest.discovery, "h2"));
+    stream.append(discoveryBlock(latest.discovery, "h2", latest.ai_status, expanded));
     if (offset) {
       const list = stream.querySelector(".discovery-list");
       if (list) list.scrollTop = offset;
@@ -770,7 +854,7 @@ function showDetail(record) {
   const routes = routesOf(record);
   if (routes.length) detail.append(routePanels(record, routes, "h3"));
   else if (record.stream) detail.append(streamBlock(record.stream, "h3"));
-  if (record.discovery) detail.append(discoveryBlock(record.discovery, "h3"));
+  if (record.discovery) detail.append(discoveryBlock(record.discovery, "h3", record.ai_status));
   if (record.ai) {
     const ranking = node("section", null, "ranking");
     ranking.append(node("h3", "AI 排查顺序"), node("p", "优先核实　" + record.ai.hypothesis));

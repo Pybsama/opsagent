@@ -4,7 +4,9 @@ import argparse
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
+import resource
 import subprocess
+import sys
 import tempfile
 
 
@@ -75,9 +77,27 @@ def verify(report, changed):
             f"expected low-volume suppression, got {low}")
 
 
-def exercise(binary):
+def verify_diagnosis(report, enabled):
+    require(report["ai_status"] == "disabled", "unexpected model use")
+    for row in report["discovery"]["routes"]:
+        rca = row.get("rca")
+        if not enabled or row["status"] not in ("alert", "watch"):
+            require("rca" not in row, "unexpected diagnosis")
+            continue
+        require(rca and rca["root_cause"] == "unknown" and rca["missing"] and "review" not in rca,
+                "unsupported root cause or review")
+        require(1 <= len(rca["samples"]) <= 3 and rca["findings"], "missing or unbounded evidence")
+        for sample in rca["samples"]:
+            require(set(sample) == {"duration_ms", "status", "business"}, "unexpected sample fields")
+        for finding in rca["findings"]:
+            require(finding["next_check"] and finding["observation"], "missing read-only next step")
+            if "sample_index" in finding:
+                require(0 <= finding["sample_index"] < len(rca["samples"]), "invalid sample reference")
+
+
+def exercise(binary, rca=False, previous=None):
     # Retry with fresh history only if the real clock crossed a window boundary.
-    for _ in range(2):
+    for attempt in range(2):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             log, db = root / "requests.log", root / "monitor.db"
@@ -90,8 +110,14 @@ def exercise(binary):
                    "--cri-follow", "--cri-file", log, "--archive-prefix", "rotated-",
                    "--history", db, "--cri-discover", "--window", "5m",
                    "--cri-request-message", "request.done"]
-            for changed in (True, False):
-                result = subprocess.run(cmd, cwd=root, env={"LANG": "C"},
+            if rca:
+                cmd.append("--discovery-rca")
+            sizes = []
+            # The old process creates the DB, the candidate reuses it without
+            # RCA, and the old binary must still be able to open it afterwards.
+            steps = [previous, binary, previous] if previous else [binary, binary]
+            for index, exe in enumerate(steps):
+                result = subprocess.run([exe, *cmd[1:]], cwd=root, env={"LANG": "C"},
                                         capture_output=True, timeout=10)
                 if closed_window_end() != end:
                     break
@@ -99,8 +125,30 @@ def exercise(binary):
                 for data in (result.stdout, result.stderr, db.read_bytes()):
                     for marker in (b"/orders/", b"/catalog/", b"/returns/", b"/pay/", b"/review/", b"/lookup/", b"fixture-secret"):
                         require(marker not in data, "private path or query leaked")
-                verify(json.loads(result.stdout), changed)
+                report = json.loads(result.stdout)
+                verify(report, index == 0)
+                verify_diagnosis(report, rca)
+                sizes.append(db.stat().st_size)
+                if previous and index == 1:
+                    # Switching sampling mode requires a separate database.
+                    mismatch = subprocess.run([binary, *cmd[1:], "--discovery-rca"], cwd=root,
+                                              env={"LANG": "C"}, capture_output=True, timeout=10)
+                    require(mismatch.returncode != 0 and not mismatch.stdout, "mixed history scopes")
             else:
+                if previous:
+                    print("PASS  legacy history, upgrade, RCA scope isolation and rollback")
+                    return
+                if attempt:
+                    print("PASS  restart after window boundary; rerun for clean resource measurements")
+                    return
+                usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+                # ru_maxrss is bytes on Darwin and KiB on Linux. This is a
+                # high-water mark, not a sum or the RSS of the Python runner.
+                peak = usage.ru_maxrss if sys.platform == "darwin" else usage.ru_maxrss * 1024
+                print(json.dumps(dict(rca=rca, runs=len(steps), history_bytes=sizes,
+                                      history_delta_bytes=sizes[-1] - sizes[0],
+                                      child_cpu_ms=round((usage.ru_utime + usage.ru_stime) * 1000, 3),
+                                      peak_child_rss_bytes=peak)))
                 print("PASS  CRI discovery, baselines, privacy and restart deduplication")
                 return
     raise RuntimeError("clock crossed a five-minute boundary on both attempts")
@@ -109,4 +157,8 @@ def exercise(binary):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
-    exercise(parser.parse_args().binary.resolve())
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--rca", action="store_true", help="verify local RCA with a fresh database")
+    modes.add_argument("--previous", type=Path, help="exercise an upgrade from a trusted v0.8.0 binary")
+    args = parser.parse_args()
+    exercise(args.binary.resolve(), args.rca, args.previous.resolve() if args.previous else None)

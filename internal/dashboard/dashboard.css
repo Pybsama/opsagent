@@ -388,3 +388,18 @@ dd { font-size: 18px; font-weight: 600; }
 }
 
 .state.watch { color: #f4c875; }
+
+.route-diagnosis { margin-top: 8px; background: var(--bg); border-radius: 6px; padding: 0 12px; }
+.route-diagnosis summary { cursor: pointer; padding: 9px 0; color: var(--mint); font-weight: 600; }
+.route-diagnosis summary span { margin-left: 12px; font-size: 13px; }
+.route-diagnosis[open] { padding-bottom: 8px; }
+.route-diagnosis small { margin: 8px 0 4px; }
+.diagnosis-line { display: grid; grid-template-columns: 8em minmax(0, 1fr); gap: 4px 12px; padding: 5px 0; }
+.diagnosis-line strong { font-weight: 600; }
+.check-label { color: var(--mint); }
+@container (max-width: 480px) {
+  .diagnosis-line { grid-template-columns: minmax(0, 1fr); }
+  .route-diagnosis summary span { display: block; margin-left: 0; }
+}
+.route-diagnosis summary::before { content: "▸"; }
+.route-diagnosis[open] summary::before { content: "▾"; }

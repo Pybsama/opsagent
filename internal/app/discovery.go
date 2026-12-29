@@ -299,7 +299,7 @@ func (m *monitor) discoveryTransition(ctx context.Context, at time.Time, d *disc
 	}
 	if m.cfg.notify.Channel != "" && (send || recovered && last.OpenNotice == m.cfg.notify.Channel) {
 		e.NotifyStatus = "sent"
-		if err := m.send(ctx, m.cfg.notify, e.message()); err != nil {
+		if err := m.send(ctx, m.cfg.notify, e.discoveryNotice()); err != nil {
 			e.NotifyStatus = "failed"
 		} else if active {
 			e.OpenNotice = m.cfg.notify.Channel
@@ -338,4 +338,14 @@ func watchChanged(a, b *discoveryReport) bool {
 		return out
 	}
 	return !slices.Equal(ids(a), ids(b))
+}
+
+// discoveryNotice projects the local transition before any model review.
+// Signals are built in discoveryTransition from counts and anonymous IDs.
+// Do not pass route templates, request samples or ranked findings to send.
+func (e incident) discoveryNotice() string {
+	return incident{
+		At: e.At, Service: e.Service, Status: e.Status,
+		Signals: e.Signals, Missing: e.Missing,
+	}.message()
 }
