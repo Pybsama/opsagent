@@ -13,7 +13,7 @@ import (
 func TestMonitorBudgetAdmission(t *testing.T) {
 	var b monitorBudget
 	ctx := context.Background()
-	for _, tc := range [][2]int{{0, 64}, {101, 64}, {1, 63}, {1, 4097}} {
+	for _, tc := range [][2]int{{0, 64}, {101, 64}, {1, 63}, {1, 8193}} {
 		if got := b.reserve(ctx, "event", tc[0], tc[1]); got != "invalid" {
 			t.Fatal(tc, got)
 		}
@@ -44,6 +44,18 @@ func TestMonitorBudgetAdmission(t *testing.T) {
 	encoded, err := json.Marshal(stats)
 	if err != nil || strings.Contains(string(encoded), "event") || !strings.Contains(string(encoded), `"unknown_requests":1`) {
 		t.Fatal(string(encoded), err)
+	}
+}
+
+func TestMonitorBudgetMaxOutput(t *testing.T) {
+	var b monitorBudget
+	if got := b.reserve(context.Background(), "event", 1, 8192); got != "" {
+		t.Fatal(got)
+	}
+	b.finish(&cloudUsage{Prompt: 5, Completion: 8192, Total: 8197})
+	stats := b.snapshot(1, 8192)
+	if stats.MaxOutputTokens != 8192 || stats.CompletionTokens != 8192 || stats.TotalTokens != 8197 || stats.KnownRequests != 1 {
+		t.Fatal(stats)
 	}
 }
 

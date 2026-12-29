@@ -27,7 +27,11 @@ func validRankKey(key string) bool {
 const ollamaPinnedModel = "deepseek-v4.1-flash:1214"
 
 func (c monitorConfig) validRankConfig() bool {
-	return validRankLimits(c.budget, c.outputLimit()) && (c.outputLimit() <= 1024 || c.usesThinking())
+	limit := c.outputLimit()
+	if !validRankLimits(c.budget, limit) {
+		return false
+	}
+	return limit <= 1024 || c.usesThinking() && (limit <= 4096 || c.thinking == "max")
 }
 
 func (c monitorConfig) usesThinking() bool {
@@ -56,7 +60,7 @@ func (m *monitor) rank(ctx context.Context, e *incident) {
 	if !m.cfg.ai {
 		return
 	}
-	e.AI, e.Alternative, e.Usage = nil, nil, nil
+	e.AI, e.Alternative, e.Usage, e.AIRepair = nil, nil, nil, nil
 	e.AIStatus, e.AIReason, e.AIValidation = "skipped", "", ""
 	data, err := e.modelEvidence()
 	if err != nil {
@@ -80,7 +84,7 @@ func (m *monitor) rank(ctx context.Context, e *incident) {
 // Both monitor paths share admission, deadlines, accounting and validation.
 // Callers map the validated references to local checks, never generated prose.
 func (m *monitor) rankInput(ctx context.Context, e *incident, data rcaInput) (rcaChoice, bool) {
-	e.AIValidation = ""
+	e.AIValidation, e.AIRepair = "", nil
 	provider, ok := m.cfg.rankProvider()
 	limit := m.cfg.outputLimit()
 	if !m.cfg.ai || !ok || !m.cfg.validRankConfig() {
@@ -88,7 +92,7 @@ func (m *monitor) rankInput(ctx context.Context, e *incident, data rcaInput) (rc
 		return rcaChoice{}, false
 	}
 	e.AIProvider, e.AIModel = provider.command, provider.model
-	body, err := rankBody(provider, data, limit, m.cfg.thinking)
+	body, err := rankBody(provider, data, limit, m.cfg.thinking, "")
 	if err != nil {
 		e.AIReason, e.AIValidation = "invalid", "request"
 		return rcaChoice{}, false
@@ -111,6 +115,42 @@ func (m *monitor) rankInput(ctx context.Context, e *incident, data rcaInput) (rc
 		defer tr.CloseIdleConnections()
 		rt = tr
 	}
+	choice, ok := m.rankAttempt(ctx, e, provider, key, body, rt, data)
+	if ok || rankRepairHint(e.AIValidation) == "" {
+		return choice, ok
+	}
+
+	// A second request is part of this event, not a second incident.
+	// Never quote a prior answer, re-query a collector or bypass the cap.
+	repair := &reviewRepair{FirstValidation: e.AIValidation, FirstUsage: e.Usage, Status: "failed"}
+	e.AIRepair = repair
+	body, err = rankBody(provider, data, limit, m.cfg.thinking, repair.FirstValidation)
+	if err != nil {
+		return rcaChoice{}, false
+	}
+	// Real event IDs are hex. The prefix gives the correction its own
+	// deduplication key while retaining the first reservation.
+	if reason := m.budget.reserve(ctx, "repair:"+e.ID, m.cfg.budget, limit); reason != "" {
+		repair.Status = reason
+		repair.FirstUsage = nil // No second attempt: usage is still the first request.
+		return rcaChoice{}, false
+	}
+	choice, ok = m.rankAttempt(ctx, e, provider, key, body, rt, data)
+	if ok {
+		repair.Status = "recovered"
+	}
+	return choice, ok
+}
+
+type reviewRepair struct {
+	FirstValidation string      `json:"first_validation"`
+	FirstUsage      *cloudUsage `json:"first_usage,omitempty"`
+	Status          string      `json:"status"`
+}
+
+// Called only with a reserved attempt. Settle usage before admitting any repair.
+func (m *monitor) rankAttempt(ctx context.Context, e *incident, provider cloudProvider, key string, body []byte, rt http.RoundTripper, data rcaInput) (rcaChoice, bool) {
+	e.AIReason, e.AIValidation, e.Usage = "", "", nil
 	var run cloudRun
 	defer func() { m.budget.finish(run.Usage) }()
 	timeout := cloudTimeout
@@ -132,7 +172,7 @@ func (m *monitor) rankInput(ctx context.Context, e *incident, data rcaInput) (rc
 	}
 	answer, reason := rankAnswer(provider, raw, &run)
 	e.Usage = run.Usage
-	if reason == "" && run.Usage != nil && run.Usage.Completion > limit {
+	if reason == "" && run.Usage != nil && run.Usage.Completion > m.cfg.outputLimit() {
 		reason = "output_limit"
 	}
 	var choice rcaChoice

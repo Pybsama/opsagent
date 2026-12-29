@@ -73,7 +73,7 @@ func parseMonitor(ctx context.Context, args []string, out io.Writer) (monitorCon
 	fs.BoolVar(&c.ai, "ai", false, "允许将异常聚合指标交给指定云端模型排序，可能计费")
 	singleString(fs, &c.aiProvider, "ai-provider", "配合 --ai 选择 deepseek、openai 或 ollama-cloud（默认）")
 	singleString(fs, &c.thinking, "ai-thinking", "Ollama Cloud 1214 的推理档位 off、low、high 或 max，显式选择 ollama-cloud 默认 max")
-	fs.IntVar(&c.maxOutput, "ai-max-output-tokens", defaultRankTokens, "单次请求的输出 Token 上限（64 至 1024，开启推理时最多 4096）")
+	fs.IntVar(&c.maxOutput, "ai-max-output-tokens", defaultRankTokens, "单次请求的输出 Token 上限（最少 64，通常最多 1024。Ollama Cloud 的 low/high 默认且最多 4096，max 默认且最多 8192）")
 	fs.IntVar(&c.budget, "ai-budget", 3, "单次进程最多请求模型次数（1 至 100）")
 	fs.StringVar(&c.notify.Channel, "notify", "", "允许发送摘要到 feishu、dingtalk 或 wecom")
 	if err := parseLocal(ctx, fs, args, out); err != nil {
@@ -106,8 +106,13 @@ func parseMonitor(ctx context.Context, args []string, out io.Writer) (monitorCon
 		if c.aiProvider != ollamaCloud.command || !slices.Contains([]string{"off", "low", "high", "max"}, c.thinking) {
 			return c, usage
 		}
-		if c.thinking != "off" && !hasFlag(fs, "ai-max-output-tokens") {
-			c.maxOutput = 4096
+		if !hasFlag(fs, "ai-max-output-tokens") {
+			switch c.thinking {
+			case "max":
+				c.maxOutput = maxRankOutputTokens
+			case "low", "high":
+				c.maxOutput = 4096
+			}
 		}
 	}
 	if c.apiP95MS != 0 && c.nginx == "" && c.cri == "" && !c.vl.enabled || c.demo == *live || c.every < 5*time.Second || c.every > 24*time.Hour || c.cooldown < time.Minute || c.cooldown > 24*time.Hour ||

@@ -32,14 +32,14 @@ zmodload zsh/datetime
 typeset -a opts
 if [[ $provider != --offline ]]; then
   [[ -t 0 ]] || { print -u2 '请在自己的交互式终端运行。'; exit 1; }
-  if [[ $provider == ollama-cloud ]]; then print -u2 "DeepSeek V4.1 Flash 1214 · max · 每次最多 4096 个输出 Token"; fi
+  if [[ $provider == ollama-cloud ]]; then print -u2 "DeepSeek V4.1 Flash 1214 · max · 每次最多 8192 个输出 Token"; fi
   print -u2 "仅发送虚构告警的聚合指标和候选。最多 ${#scenarios} 次 $provider API 请求，可能计费。直接回车取消。"
   IFS= read -rs "lesson_key?${keyvar}（隐藏输入）> "
   print -u2
   [[ -n "$lesson_key" ]] || { print -u2 '已取消，未发出请求。'; exit 0; }
   opts=(--ai --ai-provider "$provider" --ai-budget 1)
   if [[ $provider == ollama-cloud ]]; then
-    opts+=(--ai-thinking max --ai-max-output-tokens 4096)
+    opts+=(--ai-thinking max --ai-max-output-tokens 8192)
   else
     opts+=(--ai-max-output-tokens 256)
   fi

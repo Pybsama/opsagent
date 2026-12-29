@@ -27,8 +27,10 @@ type monitorBudgetStats struct {
 	TotalTokens      int `json:"total_tokens"`
 }
 
+const maxRankOutputTokens = 8192
+
 func validRankLimits(limit, maxOutput int) bool {
-	return limit >= 1 && limit <= 100 && maxOutput >= 64 && maxOutput <= 4096
+	return limit >= 1 && limit <= 100 && maxOutput >= 64 && maxOutput <= maxRankOutputTokens
 }
 
 // Reserve before sending. A successful reservation must be finished once,

@@ -58,6 +58,20 @@ class ReviewQualityTest(unittest.TestCase):
             "evaluable": 3, "agreement": 2 / 3,
         })
 
+    def test_repair_accounting(self):
+        selected = record("selected", [reviewed("aligned")])
+        result = self.summary(encode(
+            selected, dict(selected, ai_repair={"status": "recovered"}),
+            *(dict(record("fallback"), ai_repair={"status": status})
+              for status in ["failed", "cancelled", "budget"]),
+        ))
+        self.assertEqual(result["first_pass_selected"], 1)
+        self.assertEqual(result["repair"], {
+            "failed": 1, "recovered": 1, "cancelled": 1, "budget": 1,
+        })
+        self.reject(encode(dict(selected, ai_repair={"status": "failed"})))
+        self.reject(encode(dict(record("fallback"), ai_repair={"status": SECRET})))
+
     def test_no_denominator(self):
         for data in [b"", encode(record("fallback")),
                      encode(record("selected", [reviewed()]),

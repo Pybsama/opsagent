@@ -253,7 +253,19 @@ func TestMonitorPinnedThinking(t *testing.T) {
 	parse := func(s string) (monitorConfig, error) {
 		return parseMonitor(context.Background(), strings.Fields("--live --once --service lab --app-log demo --ai "+s), io.Discard)
 	}
-	for _, flags := range []string{"--ai-thinking max", "--ai-provider openai --ai-thinking max", "--ai-provider ollama-cloud --ai-thinking unknown", "--ai-provider ollama-cloud --ai-max-output-tokens 4097", "--ai-provider ollama-cloud --ai-max-output-tokens 0", "--ai-provider ollama-cloud --ai-thinking off --ai-max-output-tokens 4096"} {
+	for _, flags := range []string{
+		"--ai-thinking max",
+		"--ai-max-output-tokens 1025",
+		"--ai-provider openai --ai-thinking max",
+		"--ai-provider ollama-cloud --ai-thinking unknown",
+		"--ai-provider ollama-cloud --ai-max-output-tokens 8193",
+		"--ai-provider ollama-cloud --ai-max-output-tokens 0",
+		"--ai-provider ollama-cloud --ai-thinking max --ai-max-output-tokens 8193",
+		"--ai-provider ollama-cloud --ai-thinking max --ai-max-output-tokens 63",
+		"--ai-provider ollama-cloud --ai-thinking high --ai-max-output-tokens 4097",
+		"--ai-provider ollama-cloud --ai-thinking low --ai-max-output-tokens 4097",
+		"--ai-provider ollama-cloud --ai-thinking off --ai-max-output-tokens 1025",
+	} {
 		if _, err := parse(flags); err == nil {
 			t.Fatal(flags)
 		}
@@ -264,11 +276,17 @@ func TestMonitorPinnedThinking(t *testing.T) {
 		limit       int
 	}{
 		{"", ollamaCloud.model, false, 256},
-		{"--ai-provider ollama-cloud", ollamaPinnedModel, "max", 4096},
+		{"--ai-max-output-tokens 1024", ollamaCloud.model, false, 1024},
+		{"--ai-provider ollama-cloud", ollamaPinnedModel, "max", 8192},
+		{"--ai-provider ollama-cloud --ai-max-output-tokens 4097", ollamaPinnedModel, "max", 4097},
+		{"--ai-provider ollama-cloud --ai-thinking max", ollamaPinnedModel, "max", 8192},
+		{"--ai-provider ollama-cloud --ai-thinking max --ai-max-output-tokens 8192", ollamaPinnedModel, "max", 8192},
+		{"--ai-provider ollama-cloud --ai-thinking max --ai-max-output-tokens 64", ollamaPinnedModel, "max", 64},
 		{"--ai-provider ollama-cloud --ai-thinking high", ollamaPinnedModel, "high", 4096},
 		{"--ai-provider ollama-cloud --ai-thinking max --ai-max-output-tokens 2048", ollamaPinnedModel, "max", 2048},
 		{"--ai-provider ollama-cloud --ai-thinking low", ollamaPinnedModel, "low", 4096},
 		{"--ai-provider ollama-cloud --ai-thinking off", ollamaPinnedModel, false, 256},
+		{"--ai-provider ollama-cloud --ai-thinking off --ai-max-output-tokens 1024", ollamaPinnedModel, false, 1024},
 	} {
 		c, err := parse(tc.args)
 		if err != nil {

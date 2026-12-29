@@ -139,9 +139,10 @@ work=$(mktemp -d)
 
 发现模式默认不调用模型。确认有权外发汇总数据并了解[提供方和费用限制](monitor-ai.md)后，可在上面的 CRI 或 VictoriaLogs 初诊命令中加 `--ai --ai-provider ollama-cloud --ai-budget 1`。必须保留 `--discovery-rca`。固定回放（`--vl-end`）和非零的 `--vl-backfill-days` 不能与 `--ai` 同用。
 
-- **何时调用**　窗口须为 `ready` 且有活动告警。告警集合发生变化或上次告警仍待发送时，需先通过通知冷却检查。处理完通知后，按报告顺序选第一个符合条件的新增告警接口（冷却结束补发时根据当前告警重新选择），最多调用一次模型。单纯排名变化、观察和恢复均不触发。
+- **何时调用**　窗口须为 `ready` 且有活动告警。告警集合发生变化或上次告警仍待发送时，需先通过通知冷却检查。处理完通知后，按报告顺序选第一个符合条件的新增告警接口（冷却结束补发时根据当前告警重新选择），每次告警变化最多复核一个接口。单纯排名变化、观察和恢复均不触发。
+- **调用次数**　上例的 `--ai-budget 1` 限制整个进程只请求一次。预算有余时，若回答未通过[指定校验](review-quality.md#模型回答为何被拒绝)，可对同一接口再请求一次。两次分别计入 `ai_budget`，纠正结果见 `ai_repair`。
 - **哪些接口符合条件**　请求数至少为 `max(5, min_requests)`，其中 `min_requests` 取该接口的生效策略。还须有初诊样本，且证据至少支持两个不同的排查方向。可选方向包括延迟、HTTP 5xx、业务失败、关联的应用错误和依赖耗时。MySQL、Redis、RabbitMQ 的慢操作或 MySQL 的长时间等待必须与请求关联，单凭同窗指标不能选中该依赖。
-- **如何读复核结果**　模型只收到白名单内的计数、耗时汇总和固定词表，不含标识、模板、时间戳、用户文本或原始样本。通过本地校验后，查看 `discovery.routes[].rca.review` 中的首选 `primary`、备选 `alternative`、证据引用 `evidence` 和本地映射的 `next_check`。首选依赖的请求与窗口证据冲突时必须引用反证 `counter`。复核不改变告警或通知，`root_cause` 仍为 `unknown`。
+- **如何读复核结果**　模型只收到白名单内的计数、耗时汇总和固定词表，不含标识、模板、时间戳、用户文本或原始样本。提示词要求从给定候选中选择，并引用支持首选的证据。通过本地校验后，查看 `discovery.routes[].rca.review` 中的首选 `primary`、备选 `alternative`、证据引用 `evidence` 和本地映射的 `next_check`。首选依赖的请求与窗口证据冲突时必须引用反证 `counter`。复核不改变告警或通知，`root_cause` 仍为 `unknown`。
 
 在仓库根目录运行以下离线测试。测试使用虚构数据和模拟模型响应。
 
@@ -204,7 +205,9 @@ After checking [provider access and costs](monitor-ai.md#english), add `--ai` to
 
 A `ready` window must have active alerts and a changed or pending alert set that passes notification cooldown. After handling notifications, the monitor reviews at most the first eligible newly opened alert in report order. A deferred notification uses the current active alerts when cooldown expires. It needs at least `max(5, min_requests)` requests under the effective route policy, triage samples and at least two distinct leads. These can include latency, HTTP 5xx, business failures, matched application errors, slow matched MySQL, Redis or RabbitMQ operations and slow MySQL waits. Window evidence alone cannot support a dependency lead.
 
-Only approved counts, timing aggregates and fixed terms reach the model. Identifiers, templates, timestamps, user text and raw samples stay out. Validated `discovery.routes[].rca.review` includes `primary`, `alternative`, `evidence` and a locally mapped `next_check`. Conflicting request and window signals for the primary dependency require a `counter` reference. Alerts and notifications stay unchanged and `root_cause` remains `unknown`. Run `go test -count=1 -run '^TestDiscoveryAI' ./internal/app` offline with synthetic data and mock responses.
+Only one route is reviewed per eligible change. An [eligible rejection](review-quality.md#english) can trigger one more call for that same route if budget remains. Both calls count toward `ai_budget`. Check `ai_repair` for the outcome. Use `--ai-budget 1` for one call per process.
+
+Only approved counts, timing aggregates and fixed terms reach the model. The prompt asks the model to choose from supplied leads and cite evidence for its primary choice. Identifiers, templates, timestamps, user text and raw samples stay out. Validated `discovery.routes[].rca.review` includes `primary`, `alternative`, `evidence` and a locally mapped `next_check`. Conflicting request and window signals for the primary dependency require a `counter` reference. Alerts and notifications stay unchanged and `root_cause` remains `unknown`. Run `go test -count=1 -run '^TestDiscoveryAI' ./internal/app` offline with synthetic data and mock responses.
 
 ### Sparse traffic and nested logs
 
