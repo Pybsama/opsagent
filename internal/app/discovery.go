@@ -17,8 +17,9 @@ import (
 const maxDiscoveryRCA = 8
 
 type discoveryReport struct {
-	Dependencies  *dependencyWindow `json:"dependency_window,omitempty"`
-	EventCoverage *eventCoverage    `json:"event_coverage,omitempty"`
+	CasebookStatus string            `json:"casebook_status,omitempty"`
+	Dependencies   *dependencyWindow `json:"dependency_window,omitempty"`
+	EventCoverage  *eventCoverage    `json:"event_coverage,omitempty"`
 
 	RCAOmitted  int            `json:"rca_omitted,omitempty"`
 	WatchCount  int            `json:"watch_count"`
@@ -106,7 +107,10 @@ func (m *monitor) discoveryRound(ctx context.Context, at time.Time) (incident, e
 	if err != nil {
 		return e, err
 	}
-	c.recallCases(&e)
+	if c.stream.rca && c.book == nil {
+		d.CasebookStatus = "disabled"
+		trimCasebook(&e)
+	}
 	return e, m.journal.record(e)
 }
 
@@ -312,6 +316,7 @@ func (m *monitor) discoveryTransition(ctx context.Context, at time.Time, d *disc
 	if recovered {
 		e.OpenNotice = ""
 	}
+	m.cfg.recallCases(&e)
 	// Deliver the local alert first. Ranking never gates notification,
 	// alters the open set, or changes the cooldown or recovery state.
 	if m.cfg.ai && m.cfg.stream.rca {
@@ -320,6 +325,9 @@ func (m *monitor) discoveryTransition(ctx context.Context, at time.Time, d *disc
 			m.reviewDiscovery(ctx, &e, prior, last.Pending)
 		}
 		e.AIBudget = m.budget.snapshot(m.cfg.budget, m.cfg.outputLimit())
+	}
+	if m.cfg.ai && d.CasebookStatus != "" {
+		trimCasebook(&e) // Review metadata and budget usage also occupy journal space.
 	}
 	return e, ctx.Err()
 }

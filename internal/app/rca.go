@@ -23,11 +23,12 @@ type hypothesis struct {
 	Reviews  []string `json:"incident_ids,omitempty"`
 }
 type rcaInput struct {
-	Entry      string            `json:"entry"`
-	Facts      map[string]string `json:"facts"`
-	Missing    []string          `json:"missing,omitempty"`
-	Candidates []hypothesis      `json:"candidates"`
-	History    map[string]string `json:"historical_causes,omitempty"`
+	Entry       string              `json:"entry"`
+	Facts       map[string]string   `json:"facts"`
+	Missing     []string            `json:"missing,omitempty"`
+	Candidates  []hypothesis        `json:"candidates"`
+	History     map[string]string   `json:"historical_causes,omitempty"`
+	CaseSignals map[string][]string `json:"case_signals,omitempty"`
 }
 type rcaChoice struct {
 	Primary     string `json:"primary"`

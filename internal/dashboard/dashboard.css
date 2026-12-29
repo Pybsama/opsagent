@@ -396,6 +396,11 @@ dd { font-size: 18px; font-weight: 600; }
 .route-diagnosis small { margin: 8px 0 4px; }
 .diagnosis-line { display: grid; grid-template-columns: 8em minmax(0, 1fr); gap: 4px 12px; padding: 5px 0; }
 .diagnosis-line strong { font-weight: 600; }
+.casebook { margin: 10px 0 2px; padding: 10px 0 2px; border-top: 1px solid var(--line); white-space: normal; overflow-wrap: anywhere; }
+.casebook > strong { color: var(--amber); font-size: 13px; }
+.casebook small { display: block; margin: 4px 0; }
+.casebook-item { display: grid; gap: 4px; margin-top: 10px; padding-left: 10px; border-left: 2px solid var(--line); }
+.casebook-item strong { font: 600 13px var(--mono); }
 .check-label { color: var(--mint); }
 @container (max-width: 480px) {
   .diagnosis-line { grid-template-columns: minmax(0, 1fr); }

@@ -114,6 +114,8 @@ func readCasebook(path string) (*casebook, error) {
 }
 
 type caseReference struct {
+	direction string   // Local only. Never infer ownership from a stored report.
+	Cited     bool     `json:"cited,omitempty"`
 	ID        string   `json:"id"`
 	Revision  int      `json:"revision"`
 	Matched   []string `json:"matched_signals"`
@@ -121,7 +123,7 @@ type caseReference struct {
 }
 
 func (c reviewedCase) reference() caseReference {
-	return caseReference{ID: c.ID, Revision: c.Revision, Matched: slices.Clone(c.Signals), NextCheck: caseChecks[c.Check].instruction}
+	return caseReference{direction: caseChecks[c.Check].signal, ID: c.ID, Revision: c.Revision, Matched: slices.Clone(c.Signals), NextCheck: caseChecks[c.Check].instruction}
 }
 
 func (book *casebook) find(env, service string, at time.Time, signals []string) []reviewedCase {

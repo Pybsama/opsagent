@@ -82,6 +82,10 @@
 
 `--cri-discover` 和 `--victorialogs` 默认只做本地分析。启用复核须同时传入 `--discovery-rca --ai`，不能指定 `--vl-end` 或非零的 `--vl-backfill-days`。发现模式使用[独立的聚合字段白名单](../internal/app/discovery_ai.go)。上面的云端回放仅覆盖应用日志排序。
 
+搭配本地案例库时，`--ai` 不会自动发送检索结果。显式添加 `--ai-case-references` 需要同时提供 `--casebook` 和 `--casebook-env`。它允许在原复核请求内发送 `case_signals`（临时编号对应的固定信号名）和候选的 `incident_ids`。不发送案例编号、修订、环境、正文、核查建议或其他自定义字段。此模式只复核命中的接口，必须同时满足原有复核条件，未命中时保留本地结果。
+
+`incident_id` 可为空。非空时必须来自本次首选候选的临时编号，不能替代当前证据。引用越界时记录 `history` 校验码。纠正共用同一组编号，下一次决策重新生成。通过校验后仅在本地对应的 `case_recall.references[]` 记录 `cited: true`。
+
 通知处理后，每次符合条件的告警变化最多复核一个接口。查看顶层 `ai_status`、`ai_reason` 和 `ai_budget`，调用沿用相同的进程预算和超时。复核结果在 `discovery.routes[].rca.review`。超时、校验失败或预算耗尽时保留本地初诊。详见[接口筛选条件、外发字段与离线测试](discovery.md#ai-复核)。
 
 当 `ai_reason=invalid` 时，查看同一记录中的 `ai_validation`，无需保存提供方的回答。参见[拒绝原因与离线质量汇总](review-quality.md)。
@@ -107,3 +111,7 @@ In v0.9.0, ranking and discovery can each make one correction request after an [
 For [discovery review](discovery.md#optional-ai-review), `--cri-discover` and `--victorialogs` require `--discovery-rca` when using `--ai`. Omit `--vl-end` and any nonzero `--vl-backfill-days`. The same timeouts and process budget apply to at most one route per eligible alert change after notification handling. Check top-level `ai_status`, `ai_reason` and `ai_budget`, then `discovery.routes[].rca.review`. The cloud runs above cover application log ranking only.
 
 `--ai-budget` limits attempts per monitor process (default 3, range 1–100). Restarts, separate invocations and replicas each have independent limits. `--ai-max-output-tokens` caps generation per request. In v0.9.0, explicit Ollama Cloud defaults to 8192 for `max` (64–8192) and 4096 for `high` or `low` (64–4096). With thinking off or other providers the default is 256 (64–1024). An admitted attempt consumes a slot even if it fails. `usage` describes the last attempted call when known. Check `ai_repair.first_validation`, optional `ai_repair.first_usage` and `ai_repair.status` for the first rejection and correction outcome. `ai_budget` sums verified counts and tracks unknown usage and outstanding calls separately. Unknown usage may still be billed. Local limits do not cap input costs or the provider invoice.
+
+### Optional case references
+
+Discovery with `--ai` and a local casebook keeps the original model payload by default. Adding `--ai-case-references` requires `--ai --discovery-rca --casebook <file> --casebook-env <env>`. The existing request can then include fixed historical signal names and temporary handles only for matching candidates. Stable IDs, free text, scope labels and checks stay local. No match skips that route. An optional handle must belong to the primary candidate and cannot replace current evidence. One budgeted correction can reuse the handles. A subsequent decision cannot. Offline checks are in [discovery](discovery.md#ai-复核).

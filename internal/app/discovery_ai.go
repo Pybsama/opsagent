@@ -29,10 +29,21 @@ func (m *monitor) reviewDiscovery(ctx context.Context, e *incident, prior map[st
 		if len(data.Candidates) < 2 {
 			continue
 		}
+		var refs map[string]*caseReference
+		if m.cfg.aiCaseReferences {
+			refs = attachCaseReferences(&data, row.RCA.Recall)
+			if len(refs) == 0 {
+				continue
+			}
+		}
 		e.AIReason = ""
 		choice, ok := m.rankInput(ctx, e, data)
 		if !ok {
 			return
+		}
+		// rankInput has validated evidence and citation ownership together.
+		if ref := refs[choice.Incident]; ref != nil {
+			ref.Cited = true
 		}
 		for _, c := range data.Candidates {
 			if c.ID == choice.Primary {

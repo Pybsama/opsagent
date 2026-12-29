@@ -518,3 +518,44 @@ test("unknown evidence stays unknown, markup is text, stale references are ignor
   assert.equal(panel.textContent.split(marker).length, 2);
   assert.equal(panel.querySelectorAll(".diagnosis-line")[0].children[1].textContent, marker);
 });
+
+test("casebook details distinguish local history from evidence on both surfaces", () => {
+  const marker = "<img src=x onerror=alert(1)>";
+  const ref = {id: "KB-0001", revision: 2, matched_signals: ["http", "latency"], cited: true,
+    next_check: marker, past_cause: "private narrative", incident_id: "ref_secret"};
+  const rca = {review: {primary: "http", evidence: "errors_5xx"},
+    case_recall: {status: "matched", references: [ref, {...ref, id: "KB-0002", cited: false}]}};
+  const discovery = {state: "ready", source: "cri", casebook_status: "enabled",
+    routes: [{id: "r-one", status: "alert", requests: 20, p95_ms: 2100, errors_5xx: 3, rca}]};
+  dashboard.showLatest({discovery});
+  dashboard.showDetail({discovery});
+  for (const id of ["stream", "detail"]) {
+    const panel = getElementById(id).querySelectorAll(".route-diagnosis")[0];
+    assert.match(panel.textContent, /根因待确认.*引用证据.*HTTP 5xx 数.*历史参考 · 仅供核查.*不能据此确认根因/);
+    const items = panel.querySelectorAll(".casebook-item");
+    assert.equal(items.length, 2);
+    assert.match(items[0].textContent, /KB-0001 · 修订 2 · AI 已引用.*命中信号 · HTTP 错误、请求耗时/);
+    assert.equal(items[0].children[2].textContent, "只读核查 · " + marker);
+    assert.doesNotMatch(items[1].textContent, /AI 已引用/);
+    assert.doesNotMatch(panel.textContent, /private narrative|ref_secret|已确认根因/);
+  }
+  delete rca.review;
+  delete discovery.casebook_status;
+  dashboard.showLatest({discovery});
+  assert.match(getElementById("stream").textContent, /KB-0001/);
+  assert.doesNotMatch(getElementById("stream").textContent, /AI 已引用/);
+});
+
+test("disabled, omitted, old, malformed and abstaining casebook reports are distinct", () => {
+  for (const [status, result, expected] of [
+    ["disabled", "matched", /未启用案例库/], ["omitted", undefined, /空间不足/],
+    [undefined, undefined, /未记录案例检索结果/], ["enabled", "no_match", /没有符合/],
+    ["enabled", "insufficient", /当前证据不足/], ["enabled", "matched", /引用不完整/]
+  ]) {
+    const rca = result ? {case_recall: {status: result, references: [null,
+      {id: "KB-0003", revision: 1, matched_signals: ["__proto__"], next_check: "ignored"}]}} : {};
+    const panel = dashboard.diagnosisPanel({rca}, false, status);
+    assert.match(panel.textContent, expected);
+    assert.doesNotMatch(panel.textContent, /KB-0003|ignored|undefined|NaN/);
+  }
+});

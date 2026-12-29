@@ -62,6 +62,9 @@ func TestCasebookCRIIsolation(t *testing.T) {
 			if err != nil || e.Status != "alert" || e.Changed != (i == 0) || e.AIBudget.Attempts != 1-i || len(view.Incidents) != 1 {
 				t.Fatal("changed transition or budget", err, e.Status)
 			}
+			if (enabled && e.Discovery.CasebookStatus != "enabled") || (!enabled && e.Discovery.CasebookStatus != "disabled") {
+				t.Fatal("missing report status")
+			}
 			a := e.Discovery.Routes[0].RCA
 			if a.RootCause != "unknown" || (a.Recall != nil) != enabled || (a.Review != nil) != (i == 0) {
 				t.Fatal("unexpected review")
@@ -123,5 +126,21 @@ func TestCasebookAbstention(t *testing.T) {
 	cfg.recallCases(&e)
 	if row.RCA.Recall != nil || row.RCA.RootCause != "unknown" {
 		t.Fatal("annotation displaced evidence")
+	}
+}
+
+func TestCasebookCitationOptions(t *testing.T) {
+	t.Setenv(openAIRank.keyEnv, lessonFakeKey)
+	base := append(discoveryArgs(t.TempDir()), "--discovery-rca", "--ai-case-references")
+	ai := []string{"--ai", "--ai-provider", "openai"}
+	local := []string{"--casebook", exampleCases, "--casebook-env", "lab"}
+	for _, flags := range [][]string{nil, ai, local} {
+		if _, err := parseMonitor(context.Background(), append(base, flags...), io.Discard); err == nil {
+			t.Fatal("accepted incomplete opt-in", flags)
+		}
+	}
+	c, err := parseMonitor(context.Background(), append(base, append(ai, local...)...), io.Discard)
+	if err != nil || !c.aiCaseReferences {
+		t.Fatal("rejected explicit opt-in", err)
 	}
 }
