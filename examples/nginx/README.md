@@ -23,6 +23,10 @@ go build -o ./opsagent ./cmd/opsagent
 
 当前窗口的错误率是 1/3。每个窗口只有几条请求，P95 恰好为最大值，样例只用于验证计算。访问日志可以说明入口延迟和错误率的变化，不能确认数据库、主机或上游服务导致了故障。`report.missing` 列出排查路径还缺哪些证据。
 
+## 核对请求数（源码版）
+
+在上面的第二条诊断命令后加上 `--expected-previous-count 2 --expected-current-count 3`，也可以只核对其中一窗。期望值必须是正整数，来自独立计数器，且服务、方法、路由和时间边界都与筛选条件一致。不要直接用导出文件的总行数。将当前窗期望值改成 4 时，命令会在读取补充证据前失败，标准错误显示期望 4、实际 3，标准输出为空。计数相同仍可能有重复和遗漏相互抵消。
+
 ## 选择导出格式
 
 只读取已获授权的本地固定副本。单个文件只包含同一服务、环境和观测点的数据。请先移除敏感字段，在仓库外保存，勿把原始日志粘贴到 Issue。此命令只读文件，不跟踪新增记录，不连接模型或后端。报告显示用户指定的服务名和聚合指标，不输出文件名、请求路径、查询参数或原始记录。
@@ -41,6 +45,8 @@ log_format timed '$remote_addr - $remote_user [$time_local] "$request" $status $
 - 使用不超过 8 MiB 的普通文件，每行小于 16 KiB。拒绝符号链接、损坏记录、格式混用、任一窗口无匹配请求等。过滤前先校验记录。前窗 P95 为 0 时只返回两窗统计，`report` 为 `null` 并带 `skip_reason`。程序无法判断导出有无采样、轮转丢失或重复，请对照独立计数核实完整性。
 
 ## English
+
+With a source build, append `--expected-previous-count 2 --expected-current-count 3` to the second diagnosis command above. Either flag works alone. Use positive counts from an independent counter for the same service, method, route and time boundaries. A mismatch stops the command before it reads supplemental evidence or writes a report. Matching counts can still hide duplicates that offset missing requests.
 
 Build from source with Go 1.22+ or skip the build step in an unpacked v0.8.0 native archive. See the [multi-source example](../incident#english). Use one authorized, sanitized, frozen export per service and observation point. Keep exports out of Git. No tailing, model calls or remote collection. The service label appears in the report. Raw lines and paths do not.
 

@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"time"
 
@@ -33,6 +34,17 @@ type exportReport struct {
 	SkipReason  string                  `json:"skip_reason,omitempty"`
 }
 
+func bindExpectedCount(fs *flag.FlagSet, name, usage string, count *int) {
+	fs.Func(name, usage, func(value string) error {
+		n, err := strconv.Atoi(value)
+		if err != nil || n <= 0 || *count != 0 {
+			return errors.New("expected one positive request count")
+		}
+		*count = n
+		return nil
+	})
+}
+
 // Only typed aggregates enter the offline rules. The access log defines the
 // comparison window. Never silently shift a supplemental source to fit it.
 func (reg *Registry) diagnoseCLI(ctx context.Context, args []string, out io.Writer) error {
@@ -41,6 +53,9 @@ func (reg *Registry) diagnoseCLI(ctx context.Context, args []string, out io.Writ
 	singleString(fs, &source, "source", "cri（单服务容器日志）、nginx（入口与可选补充证据）、app（单窗日志统计）、outcomes（业务结果）或 mysql、redis、rabbitmq（短采样文件）")
 	singleString(fs, &path, "file", "单服务固定导出文件，最多 8 MiB（必填）")
 	var opts nginxlog.Options
+	var previous, current int
+	bindExpectedCount(fs, "expected-previous-count", "Nginx 前窗筛选后的独立请求计数（正整数）", &previous)
+	bindExpectedCount(fs, "expected-current-count", "Nginx 当前窗筛选后的独立请求计数（正整数）", &current)
 	var criMessage string
 	bindCRIMessage(fs, &criMessage)
 	var apiP95MS int
@@ -66,6 +81,9 @@ func (reg *Registry) diagnoseCLI(ctx context.Context, args []string, out io.Writ
 	}
 	if path == "" || apiP95MS != 0 && source != "nginx" && source != "cri" {
 		return usage
+	}
+	if source != "nginx" && (previous != 0 || current != 0) {
+		return errors.New("期望请求计数仅适用于 Nginx")
 	}
 	if files.outcomes.log != "" && source != "nginx" ||
 		files.outcomes.config != "" && source != "outcomes" && source != "cri" && files.outcomes.log == "" {
@@ -130,11 +148,26 @@ func (reg *Registry) diagnoseCLI(ctx context.Context, args []string, out io.Writ
 	if opts.Service == "" {
 		return usage
 	}
-	if err := files.outcomes.load(opts.Service); err != nil {
-		return err
-	}
 	access, err := readExport(path, func(r io.Reader) (nginxlog.Result, error) { return nginxlog.Read(ctx, r, opts) })
 	if err != nil {
+		var empty *nginxlog.EmptyWindowError
+		if errors.As(err, &empty) {
+			if previous != 0 && previous != empty.Previous {
+				return fmt.Errorf("nginx: previous window: expected %d requests, actual %d", previous, empty.Previous)
+			}
+			if current != 0 && current != empty.Current {
+				return fmt.Errorf("nginx: current window: expected %d requests, actual %d", current, empty.Current)
+			}
+		}
+		return err
+	}
+	if previous != 0 && previous != access.Previous.Requests {
+		return fmt.Errorf("nginx: previous window: expected %d requests, actual %d", previous, access.Previous.Requests)
+	}
+	if current != 0 && current != access.Current.Requests {
+		return fmt.Errorf("nginx: current window: expected %d requests, actual %d", current, access.Current.Requests)
+	}
+	if err := files.outcomes.load(opts.Service); err != nil {
 		return err
 	}
 	reg = reg.withAPIP95(apiP95MS)

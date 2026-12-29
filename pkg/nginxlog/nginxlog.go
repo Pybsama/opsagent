@@ -59,6 +59,22 @@ type Result struct {
 	Current  Window `json:"current"`
 }
 
+// EmptyWindowError reports the filtered request counts when a window is empty.
+type EmptyWindowError struct {
+	Previous   int
+	Current    int
+	noMatching bool
+}
+
+func (e *EmptyWindowError) Error() string {
+	if e.noMatching {
+		return "nginx: no matching requests"
+	}
+	return fmt.Sprintf("nginx: need matching requests in both windows (previous=%d current=%d)", e.Previous, e.Current)
+}
+
+var errNoMatchingRequests = errors.New("nginx: no matching requests")
+
 // Read aggregates a single finite export, returning a zero Result on any error.
 // Cancellation is checked between reads. The caller must arrange for any
 // blocked read to return. Neither window may be empty. The caller is responsible
@@ -98,6 +114,9 @@ func read(ctx context.Context, r io.Reader, opts Options, visit func(record)) (R
 		return nil
 	})
 	if err != nil {
+		if errors.Is(err, errNoMatchingRequests) {
+			return Result{}, &EmptyWindowError{noMatching: true}
+		}
 		return Result{}, err
 	}
 	end := opts.End.UTC()
@@ -121,7 +140,7 @@ func read(ctx context.Context, r io.Reader, opts Options, visit func(record)) (R
 		}
 	}
 	if len(previous.values) == 0 || len(current.values) == 0 {
-		return Result{}, fmt.Errorf("nginx: need matching requests in both windows (previous=%d current=%d)", len(previous.values), len(current.values))
+		return Result{}, &EmptyWindowError{Previous: len(previous.values), Current: len(current.values)}
 	}
 	result.Previous = previous.window(start, mid)
 	result.Current = current.window(mid, end)
@@ -168,7 +187,7 @@ func scan(ctx context.Context, r io.Reader, format string, match filter, visit f
 		return 0, 0, errors.New("nginx: read failed or export exceeds 8 MiB or line limit (under 16 KiB)")
 	}
 	if filtered == lines {
-		return 0, 0, errors.New("nginx: no matching requests")
+		return 0, 0, errNoMatchingRequests
 	}
 	return lines, filtered, nil
 }
