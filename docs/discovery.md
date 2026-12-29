@@ -1,6 +1,6 @@
 # 接口自动发现与历史基线
 
-[English](#english) · [窄屏截图](assets/discovery-mobile.png)
+[English](#english) · [诊断面板与升级演练](rca-acceptance.md) · [窄屏截图](assets/discovery-mobile.png)
 
 当接口从平时的 120 ms 变成 800 ms 时，即使没有达到统一的 1,500 ms 告警线，OpsAgent 也可以从请求日志发现这次变化。图中是虚构数据，显式启用了模板显示。
 
@@ -168,6 +168,8 @@ go test -count=1 -run '^TestDiscoveryAI' ./internal/app
 默认用 `r-` 加方法、空格和规范化路径的 SHA-256 前 16 个十六进制字符标识路由。ID 可被猜测。仅在确认全部路径字段均可展示时才加 `--cri-show-templates`，这会在控制台、标准输出和历史库中保留不超过 80 字节的规范化模板。不得把该开关当作通用脱敏器。
 
 ## English
+
+[Diagnosis panel, offline tests and upgrades](rca-acceptance.md#english)
 
 From an unpacked v0.8.0 native archive, run `python3 scripts/check-discovery.py ./opsagent` offline. For a source checkout, use the build commands above. Choose **one** source per private history file. For growing CRI logs use `--cri-follow --cri-discover`. For VictoriaLogs set `OPSAGENT_VICTORIALOGS_URL` to an authorized HTTPS base URL and optionally inject `OPSAGENT_VICTORIALOGS_TOKEN` through the environment. Use `--victorialogs` in place of all file options. Only literal loopback IPs may use HTTP. Scope by service and, if needed, an exact namespace field/value pair. Specify `--cri-request-message` for integer millisecond `duration` and `path`. Use `--vl-message-field _msg` when ingestion renamed `message`. Otherwise provide structured requests with `duration_ms` and `route`.
 

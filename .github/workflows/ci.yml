@@ -104,7 +104,24 @@ jobs:
 
       - name: Check offline CRI route discovery and restart
         if: matrix.mode == 'checks'
-        run: python3 scripts/check-discovery.py "$RUNNER_TEMP/opsagent"
+        run: |
+          python3 scripts/check-discovery.py "$RUNNER_TEMP/opsagent"
+          python3 scripts/check-discovery.py "$RUNNER_TEMP/opsagent" --rca
+
+      - name: Check out pinned v0.8.0 for the history drill
+        if: matrix.mode == 'checks'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: sky-bai/opsagent
+          ref: 2ecec631e857c3b0bec44476d5a9db7d182c7e5d
+          path: .ci-v080
+          persist-credentials: false
+
+      - name: Reuse v0.8.0 history, reject mixed RCA scope and roll back
+        if: matrix.mode == 'checks'
+        run: |
+          (cd .ci-v080 && go build -mod=readonly -o "$RUNNER_TEMP/v080" ./cmd/opsagent)
+          python3 scripts/check-discovery.py "$RUNNER_TEMP/opsagent" --previous "$RUNNER_TEMP/v080"
 
       - name: Verify Linux CPU and memory sampling on the runner
         if: matrix.mode == 'checks'

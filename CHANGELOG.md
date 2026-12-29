@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- [诊断面板与升级演练](docs/rca-acceptance.md) · 接口详情展示整窗交集、有限样本、证据缺口和只读核查建议。增加模拟日志平台异常、告警保持和 v0.8.0 历史库往返验证。Discovery now separates observations, samples, gaps and optional review priorities. Offline checks cover source failure, alert continuity and rollback to v0.8.0.
+
 - [模型回答纠正与预算](docs/monitor-ai.md) · 常规排序和发现复核遇到指定校验失败时，可在预算内再请求一次，用 `ai_repair` 记录结果。显式选择 Ollama Cloud 的默认 `max` 档时，单次输出默认值和上限均为 8192 Token。Ranking and discovery can spend one more budget slot to correct a rejected reply. Explicit Ollama Cloud with max thinking now defaults to 8192 output tokens per call, also the upper limit.
 
 - [交叉分析与复核质量](docs/review-quality.md) · 按请求统计慢请求与业务失败交集，为模型校验失败提供固定原因码，并在本地评估排查优先级。Discovery can now compare overlapping failures and latency, explain rejected model replies and report agreement with a local triage heuristic.

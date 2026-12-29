@@ -469,3 +469,52 @@ test("discovery query costs remain visible on incomplete reads and clear for leg
   dashboard.showLatest({discovery});
   assert.doesNotMatch(panel.textContent, /查询成本|样本置信度|业务失败|仅观察|阈值 · 请求数/);
 });
+
+test("diagnosis separates window, samples, missing evidence and review on both surfaces", () => {
+  const rca = {
+    samples: [{duration_ms: 2100, status: 200, business: "success"}],
+    application_events: [{state: "matched", errors: 1, dependencies: {
+      by_kind: {redis: {state: "elevated", max_wait_ms: 1234}}, disagreement: ["redis"]}}],
+    findings: [{observation: "P95 达到阈值", sample_index: 0, next_check: "核对分段耗时"}],
+    missing: ["缺少完整调用链"],
+    review: {primary: "business", evidence: "business_failures", alternative: "latency", next_check: "核对业务码",
+      assessment: {status: "disagrees"}}
+  };
+  const route = {id: "r-one", status: "alert", requests: 20, p95_ms: 2100, errors_5xx: 0, rca,
+    overlap: {threshold_ms: 1500, slow: 8, slow_failed: 0, slow_unknown: 2}};
+  const discovery = {source: "cri", state: "ready", routes: [route], rca_omitted: 2};
+  dashboard.showLatest({discovery});
+  dashboard.showDetail({discovery});
+  for (const id of ["stream", "detail"]) {
+    const panel = getElementById(id);
+    assert.match(panel.textContent, /2 个告警或观察接口缺少诊断样本/);
+    const details = panel.querySelectorAll(".route-diagnosis")[0];
+    assert.equal(details.open, false);
+    assert.match(details.textContent, /根因待确认.*1500 ms.*业务失败 0 次，结果未知 2 次.*观察 · 样本 1.*核对分段耗时/);
+    assert.match(details.textContent, /2100 ms.*HTTP 200.*业务成功.*Redis 最长等待 1234 ms.*不一致.*缺少完整调用链/);
+    assert.match(details.textContent, /优先核实业务失败.*备选为请求耗时.*引用证据.*业务失败数.*核对业务码.*与本地优先级不一致/);
+    details.open = true;
+  }
+  delete rca.review;
+  dashboard.showLatest({discovery, ai_status: "fallback"});
+  const refreshed = getElementById("stream");
+  assert.equal(refreshed.querySelectorAll(".route-diagnosis")[0].open, true);
+  assert.match(refreshed.textContent, /保留本地规则.*核对分段耗时/);
+  assert.doesNotMatch(refreshed.textContent, /AI 建议/);
+  delete route.rca;
+  dashboard.showLatest({discovery});
+  assert.equal(refreshed.querySelectorAll(".route-diagnosis").length, 0);
+});
+
+test("unknown evidence stays unknown, markup is text, stale references are ignored", () => {
+  const marker = "<img src=x onerror=alert(1)>";
+  const panel = dashboard.diagnosisPanel({id: "r", requests: 3,
+    overlap: {threshold_ms: 50, slow: 2, slow_failed: 2, slow_unknown: 1},
+    rca: {samples: [{}], findings: [{sample_index: 3, observation: marker}],
+      application_events: [{state: "duplicate_key", errors: 99}],
+      review: {primary: "__proto__", alternative: marker}}}, false);
+  assert.match(panel.textContent, /耗时未知.*状态未知.*业务未知.*未可靠关联.*未知方向/);
+  assert.doesNotMatch(panel.textContent, /样本 4|整窗交集|99|NaN|undefined/);
+  assert.equal(panel.textContent.split(marker).length, 2);
+  assert.equal(panel.querySelectorAll(".diagnosis-line")[0].children[1].textContent, marker);
+});
