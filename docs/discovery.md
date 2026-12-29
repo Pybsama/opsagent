@@ -1,6 +1,6 @@
 # 接口自动发现与历史基线
 
-[English](#english) · [诊断面板与升级演练](rca-acceptance.md) · [窄屏截图](assets/discovery-mobile.png)
+[English](#english) · [诊断面板与升级演练](rca-acceptance.md) · [故障知识库验收](casebook-acceptance.md) · [窄屏截图](assets/discovery-mobile.png)
 
 当接口从平时的 120 ms 变成 800 ms 时，即使没有达到统一的 1,500 ms 告警线，OpsAgent 也可以从请求日志发现这次变化。图中是虚构数据，显式启用了模板显示。
 

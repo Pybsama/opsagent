@@ -1,0 +1,18 @@
+[
+  {"name":"single", "env":"lab", "service":"shop", "at":"2026-01-01T00:00:00Z", "signals":"latency", "expected":["KB-1001@1"]},
+  {"name":"id-tie", "env":"lab", "service":"shop", "at":"2026-01-01T00:00:00Z", "signals":"http,latency", "expected":["KB-1002@2","KB-1003@3","KB-1001@1"]},
+  {"name":"specificity-cutoff", "env":"lab", "service":"shop", "at":"2026-01-01T00:00:00Z", "signals":"latency,application,http", "expected":["KB-1004@1","KB-1002@2","KB-1003@3"]},
+  {"name":"recency-cutoff", "env":"lab", "service":"shop", "at":"2026-01-01T00:00:00Z", "signals":"mysql,http,latency", "expected":["KB-1005@1","KB-1002@2","KB-1003@3"]},
+  {"name":"review-start", "env":"lab", "service":"shop", "at":"2026-01-01T00:00:00Z", "signals":"business", "expected":["KB-1007@1"]},
+  {"name":"before-expiry", "env":"lab", "service":"shop", "at":"2025-12-31T23:59:59Z", "signals":"rabbitmq", "expected":["KB-1008@1"]},
+  {"name":"other-env-positive", "env":"stage", "service":"shop", "at":"2026-01-01T00:00:00Z", "signals":"http", "expected":["KB-1009@1"]},
+  {"name":"other-service-positive", "env":"lab", "service":"billing", "at":"2026-01-01T00:00:00Z", "signals":"http", "expected":["KB-1010@1"]},
+  {"name":"future", "env":"lab", "service":"shop", "at":"2025-12-31T23:59:59Z", "signals":"business", "expected":[]},
+  {"name":"exclusive-expiry", "env":"lab", "service":"shop", "at":"2026-01-01T00:00:00Z", "signals":"rabbitmq", "expected":[]},
+  {"name":"revoked", "env":"lab", "service":"shop", "at":"2026-01-01T00:00:00Z", "signals":"redis", "expected":[]},
+  {"name":"missing-signal", "env":"lab", "service":"shop", "at":"2026-01-01T00:00:00Z", "signals":"mysql", "expected":[]},
+  {"name":"other-env", "env":"sandbox", "service":"shop", "at":"2026-01-01T00:00:00Z", "signals":"http,latency", "expected":[]},
+  {"name":"other-service", "env":"lab", "service":"inventory", "at":"2026-01-01T00:00:00Z", "signals":"http,latency", "expected":[]},
+  {"name":"partial-and-other-scopes", "env":"lab", "service":"shop", "at":"2026-01-01T00:00:00Z", "signals":"http", "expected":[]},
+  {"name":"different-direction", "env":"lab", "service":"shop", "at":"2026-01-01T00:00:00Z", "signals":"application", "expected":[]}
+]
