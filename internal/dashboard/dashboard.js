@@ -699,6 +699,38 @@ function discoveryBlock(d, heading, aiStatus, expanded = new Set()) {
   return panel;
 }
 
+// Each event already contains the process totals at that instant.
+function showBudget(container, record, title) {
+  const budget = record.ai_budget;
+  if (!budget || record.ai_status === "disabled" || !validCount(budget.limit) || !budget.limit) return;
+  const panel = node("section", null, "ai-budget");
+  const count = n => validCount(n) ? n + " 次" : "—";
+  const requests = node("div", null, "line");
+  const exhausted = budget.remaining === 0;
+  requests.append(node("strong", exhausted ? "已用尽 · 剩余 0 次" : "剩余 " + count(budget.remaining),
+    exhausted ? "incomplete" : ""), node("span", "已尝试 " + count(budget.attempts)),
+    node("span", "上限 " + count(budget.limit)));
+  if (validCount(budget.in_flight) && budget.in_flight > 0) {
+    requests.append(node("span", "进行中 " + count(budget.in_flight)));
+  }
+  panel.append(node("h3", title), requests);
+  const values = node("dl");
+  for (const [label, value] of [
+    ["已知累计 Token", budget.total_tokens], ["已知输入 Token", budget.prompt_tokens],
+    ["已知输出 Token", budget.completion_tokens], ["用量未知的请求", budget.unknown_requests]
+  ]) {
+    const pair = node("div");
+    pair.append(node("dt", label), node("dd", validCount(value) ? value : "—"));
+    values.append(pair);
+  }
+  panel.append(values);
+  if (validCount(budget.unknown_requests) && budget.unknown_requests > 0) {
+    panel.append(node("p", "部分请求用量未知，实际 Token 总量可能更高。", "incomplete"));
+  }
+  panel.append(node("p", "监控进程重启后，请求预算和累计用量会重置。", "muted"));
+  container.append(panel);
+}
+
 function showLatest(latest) {
   const bar = byID("latest");
   const summary = bar.querySelector("summary");
@@ -731,12 +763,14 @@ function showLatest(latest) {
   summary.append(node("strong", "最近检查"), state(latest.status), node("span", latest.service),
     instant(latest.at), node("span", "本轮采样", "toggle"));
   showSignals(evidence, latest);
+  const hasSignals = evidence.children.length > 0;
+  showBudget(evidence, latest, "当前进程的 AI 请求预算");
   if (routes.length) {
     for (const route of routes) {
       evidence.append(node("strong", routeName(route)), sampleBlock(route.samples || []));
     }
   } else if (!latest.discovery || latest.samples?.length) evidence.append(sampleBlock(latest.samples || []));
-  else if (!evidence.children.length) evidence.append(node("p", "本轮接口采样见下方的接口发现。", "muted"));
+  else if (!hasSignals) evidence.append(node("p", "本轮接口采样见下方的接口发现。", "muted"));
 }
 
 function showSignals(container, record) {
@@ -851,6 +885,7 @@ function showDetail(record) {
   detail.append(title, meta, summary);
   if (record.pending) detail.append(node("p", "事件发生时仍在冷却期，已暂缓处理。", "missing"));
   showSignals(detail, record);
+  showBudget(detail, record, "事件发生时的 AI 请求预算");
   const routes = routesOf(record);
   if (routes.length) detail.append(routePanels(record, routes, "h3"));
   else if (record.stream) detail.append(streamBlock(record.stream, "h3"));
@@ -862,8 +897,10 @@ function showDetail(record) {
       ranking.append(node("p", "验证建议　" + record.ai.verify));
     }
     if (record.alternative) ranking.append(node("p", "备选方向　" + record.alternative.hypothesis));
-    if (record.usage) ranking.append(node("small", "模型用量　" + record.usage.total_tokens + " 个词元"));
     detail.append(ranking);
+  }
+  if (validCount(record.usage?.total_tokens)) {
+    detail.append(node("p", "本轮最后一次模型请求用量　" + record.usage.total_tokens + " Token", "meta"));
   }
   const legacy = !routes.length && !record.discovery;
   if (legacy || record.findings?.length) detail.append(findingBlock("规则分析", record.findings || []));
