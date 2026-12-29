@@ -25,11 +25,20 @@ func TestCasebookCRIIsolation(t *testing.T) {
 		notices []string
 		bodies  []string
 	}
-	run := func(enabled bool) capture {
+	run := func(mode string) capture {
+		enabled := mode != "off"
+		scoped := mode == "cite" || mode == "no_match"
 		dir := t.TempDir()
 		args := append(discoveryArgs(dir), "--api-p95-ms", "1000", "--discovery-rca", "--ai", "--ai-provider", "openai", "--ai-budget", "1")
 		if enabled {
-			args = append(args, "--casebook", file, "--casebook-env", "lab")
+			env := "lab"
+			if mode == "no_match" {
+				env = "other"
+			}
+			args = append(args, "--casebook", file, "--casebook-env", env)
+			if scoped {
+				args = append(args, "--ai-case-references")
+			}
 		}
 		cfg, err := parseMonitor(ctx, args, io.Discard)
 		if err != nil {
@@ -54,32 +63,54 @@ func TestCasebookCRIIsolation(t *testing.T) {
 					t.Fatal(err)
 				}
 				calls.bodies = append(calls.bodies, string(raw))
-				return cloudResponse(200, responsesFixture(`{"primary":"http","evidence":"errors_5xx","alternative":"latency","incident_id":"","counter":""}`)), nil
+				key := ""
+				if scoped {
+					req.Body = io.NopCloser(bytes.NewReader(raw))
+					key = citationKey(t, req)
+				}
+				answer, err := json.Marshal(rcaChoice{Primary: "http", Evidence: "errors_5xx", Alternative: "latency", Incident: key})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return cloudResponse(200, responsesFixture(string(answer))), nil
 			})
 			e, err := m.discoveryRound(ctx, end)
 			view := j.snapshot()
 			stopStream(&m)
-			if err != nil || e.Status != "alert" || e.Changed != (i == 0) || e.AIBudget.Attempts != 1-i || len(view.Incidents) != 1 {
+			wantAttempts := 1 - i
+			if mode == "no_match" {
+				wantAttempts = 0
+			}
+			if err != nil || e.Status != "alert" || e.Changed != (i == 0) || e.AIBudget.Attempts != wantAttempts || len(view.Incidents) != 1 {
 				t.Fatal("changed transition or budget", err, e.Status)
 			}
 			if (enabled && e.Discovery.CasebookStatus != "enabled") || (!enabled && e.Discovery.CasebookStatus != "disabled") {
 				t.Fatal("missing report status")
 			}
 			a := e.Discovery.Routes[0].RCA
-			if a.RootCause != "unknown" || (a.Recall != nil) != enabled || (a.Review != nil) != (i == 0) {
+			if a.RootCause != "unknown" || (a.Recall != nil) != enabled || (a.Review != nil) != (wantAttempts == 1) {
 				t.Fatal("unexpected review")
 			}
-			if enabled && (a.Recall.Status != "matched" || len(a.Recall.References) != 1 || a.Recall.References[0].Revision != 1) {
-				t.Fatal("missing revision")
+			if mode == "no_match" {
+				if a.Recall.Status != "no_match" || len(a.Recall.References) != 0 {
+					t.Fatal("unexpected match")
+				}
+			} else if enabled && (a.Recall.Status != "matched" || len(a.Recall.References) != 1 || a.Recall.References[0].Revision != 1 || a.Recall.References[0].Cited != (scoped && i == 0)) {
+				t.Fatal("missing revision or incorrect citation")
 			}
 			raw, err := json.Marshal(view)
-			if err != nil || bytes.Contains(raw, []byte("private-")) || bytes.Contains(raw, []byte("past_cause")) {
+			if err != nil || bytes.Contains(raw, []byte("private-")) || bytes.Contains(raw, []byte("past_cause")) || bytes.Contains(raw, []byte("ref_")) {
 				t.Fatal("narrative in journal")
 			}
 		}
+		t.Logf("mode=%s windows=1 starts=2 mock_requests=%d mock_notifications=%d", mode, len(calls.bodies), len(calls.notices))
 		return calls
 	}
-	plain, with := run(false), run(true)
+	plain, with := run("off"), run("local")
+	cited, skipped := run("cite"), run("no_match")
+	if !slices.Equal(plain.notices, cited.notices) || !slices.Equal(plain.notices, skipped.notices) || len(cited.bodies) != 1 || len(skipped.bodies) != 0 {
+		t.Fatal("unexpected scoped review or notification")
+	}
 	if len(with.notices) != 1 || len(with.bodies) != 1 || !slices.Equal(plain.notices, with.notices) || !slices.Equal(plain.bodies, with.bodies) {
 		t.Fatal("casebook changed requests or notices")
 	}

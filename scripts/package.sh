@@ -24,12 +24,15 @@ mkdir -p "$stage/docs" "$stage/examples/cri" "$stage/examples/outcomes" "$stage/
 mkdir -p "$stage/examples/incidents/device-command-polling"
 cp examples/incidents/device-command-polling/spans.jsonl "$stage/examples/incidents/device-command-polling/"
 mkdir -p "$stage/docs/assets" "$stage/scripts"
-cp docs/{cri-follow,discovery,rca-acceptance,review-quality}.md "$stage/docs/"
+cp docs/{cri-follow,discovery,rca-acceptance,review-quality,casebook-acceptance}.md "$stage/docs/"
 cp docs/assets/{discovery,discovery-mobile}.png "$stage/docs/assets/"
-cp scripts/{check-discovery,review-quality}.py "$stage/scripts/"
+cp scripts/{check-discovery,review-quality,check-casebook,test_casebook}.py "$stage/scripts/"
 sed -i "s|(monitor-ai.md|(https://github.com/sky-bai/opsagent/blob/$version/docs/monitor-ai.md|g" "$stage/docs/"{discovery,review-quality}.md
 # Keep the walkthrough usable offline, with links back to the tagged reference.
 sed -i "s|(monitor.md)|(https://github.com/sky-bai/opsagent/blob/$version/docs/monitor.md)|g; s|(resources/rotation-recovery.md)|(https://github.com/sky-bai/opsagent/blob/$version/docs/resources/rotation-recovery.md)|g" "$stage/docs/cri-follow.md"
+mkdir -p "$stage/examples/casebook/eval"
+cp examples/casebook/orders.json "$stage/examples/casebook/"
+cp examples/casebook/eval/{cases,queries}.json "$stage/examples/casebook/eval/"
 cp examples/incident/{app.jsonl,db.json,host.json,README.md} "$stage/examples/incident/"
 cp examples/cri/{requests.cri,mixed.cri,discovery-policy.json,README.md} "$stage/examples/cri/"
 sed -i "s|(\.\./\.\./docs/resources/|(https://github.com/sky-bai/opsagent/blob/$version/docs/resources/|g" "$stage/examples/cri/README.md"
@@ -64,6 +67,10 @@ done
   test -s docs/discovery.md
   test -s docs/rca-acceptance.md
   test -s docs/review-quality.md
+  test -s docs/casebook-acceptance.md
+  ./opsagent casebook check --file examples/casebook/orders.json | jq -e '.cases == 2'
+  python3 scripts/test_casebook.py
+  python3 scripts/check-casebook.py ./opsagent
   test -s docs/assets/discovery.png
   test -s docs/assets/discovery-mobile.png
   jq -e '.routes | length > 0' examples/cri/discovery-policy.json

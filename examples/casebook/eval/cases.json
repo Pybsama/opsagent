@@ -1,0 +1,176 @@
+{
+  "schema": 1,
+  "cases": [
+    {
+      "id": "KB-1001",
+      "revision": 1,
+      "service": "shop",
+      "environment": "lab",
+      "status": "confirmed",
+      "reviewed_at": "2025-12-01T00:00:00Z",
+      "valid_until": "2027-01-01T00:00:00Z",
+      "signals": [
+        "latency"
+      ],
+      "check": "compare_stages",
+      "past_cause": "Slow encoder",
+      "verified_by": "Replayed a synthetic response."
+    },
+    {
+      "id": "KB-1003",
+      "revision": 3,
+      "service": "shop",
+      "environment": "lab",
+      "status": "confirmed",
+      "reviewed_at": "2025-01-01T00:00:00Z",
+      "valid_until": "2027-01-01T00:00:00Z",
+      "signals": [
+        "latency",
+        "http"
+      ],
+      "check": "compare_status",
+      "past_cause": "Proxy deadline",
+      "verified_by": "Compared proxy and application status codes."
+    },
+    {
+      "id": "KB-1002",
+      "revision": 2,
+      "service": "shop",
+      "environment": "lab",
+      "status": "confirmed",
+      "reviewed_at": "2025-01-01T00:00:00Z",
+      "valid_until": "2027-01-01T00:00:00Z",
+      "signals": [
+        "latency",
+        "http"
+      ],
+      "check": "compare_stages",
+      "past_cause": "Delayed handler",
+      "verified_by": "Timed the handler separately."
+    },
+    {
+      "id": "KB-1004",
+      "revision": 1,
+      "service": "shop",
+      "environment": "lab",
+      "status": "confirmed",
+      "reviewed_at": "2024-12-01T00:00:00Z",
+      "valid_until": "2027-01-01T00:00:00Z",
+      "signals": [
+        "latency",
+        "http",
+        "application"
+      ],
+      "check": "check_errors",
+      "past_cause": "Failed retry",
+      "verified_by": "Joined a synthetic exception to one request."
+    },
+    {
+      "id": "KB-1005",
+      "revision": 1,
+      "service": "shop",
+      "environment": "lab",
+      "status": "confirmed",
+      "reviewed_at": "2025-07-01T00:00:00Z",
+      "valid_until": "2027-01-01T00:00:00Z",
+      "signals": [
+        "latency",
+        "mysql"
+      ],
+      "check": "check_db_wait",
+      "past_cause": "Busy pool",
+      "verified_by": "Separated queue time from execution time."
+    },
+    {
+      "id": "KB-1006",
+      "revision": 1,
+      "service": "shop",
+      "environment": "lab",
+      "status": "revoked",
+      "reviewed_at": "2025-01-01T00:00:00Z",
+      "valid_until": "2027-01-01T00:00:00Z",
+      "signals": [
+        "redis"
+      ],
+      "check": "check_cache",
+      "past_cause": "Stale cache",
+      "verified_by": "Simulated cache expiry."
+    },
+    {
+      "id": "KB-1007",
+      "revision": 1,
+      "service": "shop",
+      "environment": "lab",
+      "status": "confirmed",
+      "reviewed_at": "2026-01-01T00:00:00Z",
+      "valid_until": "2027-01-01T00:00:00Z",
+      "signals": [
+        "business"
+      ],
+      "check": "check_outcomes",
+      "past_cause": "Validation mismatch",
+      "verified_by": "Tested the result mapping."
+    },
+    {
+      "id": "KB-1008",
+      "revision": 1,
+      "service": "shop",
+      "environment": "lab",
+      "status": "confirmed",
+      "reviewed_at": "2025-01-01T00:00:00Z",
+      "valid_until": "2026-01-01T00:00:00Z",
+      "signals": [
+        "rabbitmq"
+      ],
+      "check": "check_queue",
+      "past_cause": "Slow acknowledgment",
+      "verified_by": "Measured the confirmation interval."
+    },
+    {
+      "id": "KB-1009",
+      "revision": 1,
+      "service": "shop",
+      "environment": "stage",
+      "status": "confirmed",
+      "reviewed_at": "2025-01-01T00:00:00Z",
+      "valid_until": "2027-01-01T00:00:00Z",
+      "signals": [
+        "http"
+      ],
+      "check": "compare_status",
+      "past_cause": "Bad upstream",
+      "verified_by": "Traced a gateway response."
+    },
+    {
+      "id": "KB-1010",
+      "revision": 1,
+      "service": "billing",
+      "environment": "lab",
+      "status": "confirmed",
+      "reviewed_at": "2025-01-01T00:00:00Z",
+      "valid_until": "2027-01-01T00:00:00Z",
+      "signals": [
+        "http"
+      ],
+      "check": "compare_status",
+      "past_cause": "Bad request mapping",
+      "verified_by": "Inspected the fixture handler."
+    },
+    {
+      "id": "KB-1011",
+      "revision": 1,
+      "service": "edge",
+      "environment": "bench",
+      "status": "confirmed",
+      "reviewed_at": "2000-01-01T00:00:00Z",
+      "valid_until": "2100-01-01T00:00:00Z",
+      "signals": [
+        "latency",
+        "http"
+      ],
+      "check": "compare_status",
+      "past_cause": "Sandbox proxy failure",
+      "verified_by": "Replayed the response in isolation."
+    }
+  ]
+}

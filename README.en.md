@@ -38,7 +38,7 @@ Alternatively, [download v0.9.0](https://github.com/sky-bai/opsagent/releases/ta
 
 **New in v0.9.0** · [Inspect route evidence and next checks](docs/rca-acceptance.md#english). Add `--discovery-rca` to [discovery](docs/discovery.md#english) with a fresh history file. Cloud review is opt-in.
 
-**Development branch** · [Retrieve reviewed incidents locally](examples/casebook#english) by service, environment and current evidence.
+**Development branch** · [Retrieve reviewed incidents locally](examples/casebook#english) by service, environment and current evidence. [Offline evaluation and metrics](docs/casebook-acceptance.md#english).
 
 **Multi-route monitoring** · [Monitor 2–8 CRI routes in one pass](docs/cri-follow.md#multi-route-monitoring) with independent alerts and recovery.
 

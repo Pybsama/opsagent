@@ -1,6 +1,6 @@
 # 用历史故障复盘辅助核查 · Reviewed incident casebook
 
-[English](#english) · [虚构样例](orders.json) · [接口发现](../../docs/discovery.md)
+[English](#english) · [虚构样例](orders.json) · [接口发现](../../docs/discovery.md) · [离线验收 / Evaluation](../../docs/casebook-acceptance.md)
 
 这是 v0.10.0 开发分支中的本地检索功能，请从源码运行。v0.9.0 的二进制还没有这些命令。
 
