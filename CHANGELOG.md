@@ -1,20 +1,40 @@
 # Changelog
 
-## Unreleased
+## v0.9.0
 
-- [诊断面板与升级演练](docs/rca-acceptance.md) · 接口详情展示整窗交集、有限样本、证据缺口和只读核查建议。增加模拟日志平台异常、告警保持和 v0.8.0 历史库往返验证。Discovery now separates observations, samples, gaps and optional review priorities. Offline checks cover source failure, alert continuity and rollback to v0.8.0.
+**接口诊断与证据复核 · Route diagnosis and evidence review**
 
-- [模型回答纠正与预算](docs/monitor-ai.md) · 常规排序和发现复核遇到指定校验失败时，可在预算内再请求一次，用 `ai_repair` 记录结果。显式选择 Ollama Cloud 的默认 `max` 档时，单次输出默认值和上限均为 8192 Token。Ranking and discovery can spend one more budget slot to correct a rejected reply. Explicit Ollama Cloud with max thinking now defaults to 8192 output tokens per call, also the upper limit.
+从异常接口展开整窗统计、请求样本与证据缺口，按建议继续核实。默认不开启模型。Inspect window counts, sample evidence and missing information before deciding what to check next. No model key is required.
 
-- [交叉分析与复核质量](docs/review-quality.md) · 按请求统计慢请求与业务失败交集，为模型校验失败提供固定原因码，并在本地评估排查优先级。Discovery can now compare overlapping failures and latency, explain rejected model replies and report agreement with a local triage heuristic.
+- [诊断面板与升级演练](https://github.com/sky-bai/opsagent/blob/v0.9.0/docs/rca-acceptance.md) · 接口详情展示整窗交集、有限样本、证据缺口和只读核查建议。增加模拟日志平台异常、告警保持和 v0.8.0 历史库往返验证。Discovery now separates observations, samples, gaps and optional review priorities. Offline checks cover source failure, alert continuity and rollback to v0.8.0.
 
-- [接口告警复核](docs/discovery.md#ai-复核开发版) · 发现模式可显式启用 `--discovery-rca --ai`，在通知处理后按汇总证据复核最多一个告警接口。Optional AI review ranks two leads for at most one eligible route per alert change. Local alerts and notifications stay unchanged.
+- [模型回答纠正与预算](https://github.com/sky-bai/opsagent/blob/v0.9.0/docs/monitor-ai.md) · 常规排序和发现复核遇到指定校验失败时，可在预算内再请求一次，用 `ai_repair` 记录结果。显式选择 Ollama Cloud 的默认 `max` 档时，单次输出默认值和上限均为 8192 Token。Ranking and discovery can spend one more budget slot to correct a rejected reply. Explicit Ollama Cloud with max thinking now defaults to 8192 output tokens per call, also the upper limit.
 
-- [依赖证据](docs/discovery.md) · `--vl-dependencies` 区分单次请求与同窗资源指标，标明缺口和冲突，并合并重叠耗时。Opt in to structured MySQL, Redis and RabbitMQ evidence without double-counting overlapping operations.
+- [交叉分析与复核质量](https://github.com/sky-bai/opsagent/blob/v0.9.0/docs/review-quality.md) · 按请求统计慢请求与业务失败交集，为模型校验失败提供固定原因码，并在本地评估排查优先级。Discovery can now compare overlapping failures and latency, explain rejected model replies and report agreement with a local triage heuristic.
 
-- [应用事件关联](docs/discovery.md) · 发现模式可选 `--vl-trace-field`，按服务、窗口与请求标识核对应用事件，报告关联覆盖率和证据缺口。VictoriaLogs can optionally correlate application events with selected samples and report coverage without retaining identifiers.
+- [接口告警复核](https://github.com/sky-bai/opsagent/blob/v0.9.0/docs/discovery.md#ai-复核) · 发现模式可显式启用 `--discovery-rca --ai`，在通知处理后按汇总证据复核最多一个告警接口。Optional AI review ranks two leads for at most one eligible route per alert change. Local alerts and notifications stay unchanged.
 
-- [接口初诊](docs/discovery.md) · 新增 `monitor --discovery-rca`，在独立历史库中保留有限请求摘要，展示异常事实、证据缺口和下一步检查。Opt in to local triage for CRI or VictoriaLogs discovery with a fresh history file. Local triage alone adds no queries or model calls.
+- [依赖证据](https://github.com/sky-bai/opsagent/blob/v0.9.0/docs/discovery.md) · `--vl-dependencies` 区分单次请求与同窗资源指标，标明缺口和冲突，并合并重叠耗时。Opt in to structured MySQL, Redis and RabbitMQ evidence without double-counting overlapping operations.
+
+- [应用事件关联](https://github.com/sky-bai/opsagent/blob/v0.9.0/docs/discovery.md) · 发现模式可选 `--vl-trace-field`，按服务、窗口与请求标识核对应用事件，报告关联覆盖率和证据缺口。VictoriaLogs can optionally correlate application events with selected samples and report coverage without retaining identifiers.
+
+- [接口初诊](https://github.com/sky-bai/opsagent/blob/v0.9.0/docs/discovery.md) · 新增 `monitor --discovery-rca`，在独立历史库中保留有限请求摘要，展示异常事实、证据缺口和下一步检查。Opt in to local triage for CRI or VictoriaLogs discovery with a fresh history file. Local triage alone adds no queries or model calls.
+
+- [Nginx 独立计数](https://github.com/sky-bai/opsagent/tree/v0.9.0/examples/nginx) · 可选核对两个时间窗的筛选后请求数。另有 [Go slog 回放示例](https://github.com/sky-bai/opsagent/tree/v0.9.0/examples/sdk-client/slogdemo)和 CRI 空轮询与过滤回归测试。Check filtered Nginx counts against independent totals, replay structured Go logs and distinguish idle from filtered CRI batches.
+
+### 离线体验 · Offline check
+
+解压原生包后运行以下命令。Run from an extracted native archive with Python 3.
+
+```sh
+python3 scripts/check-discovery.py ./opsagent --rca
+```
+
+### 兼容性与限制 · Compatibility and limits
+
+先停写并备份。普通发现沿用原参数可复用旧库。切换到初诊、关联或依赖采集时另建历史库。回退时恢复旧程序、参数和旧库。开启 AI 后，纠正请求可能额外计费。建议与规则一致也不能证明根因。
+
+Back up history before upgrading. Keep ordinary discovery settings to reuse the previous database. Use a fresh database for RCA, trace correlation or dependency collection. Roll back with the previous binary, flags and matching database. Optional AI retries can incur charges. Agreement with a heuristic does not confirm a root cause.
 
 ## v0.8.0
 

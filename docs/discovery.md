@@ -8,7 +8,7 @@
 
 ## 先离线验证
 
-使用 v0.8.0 原生包时，在解压目录执行 `python3 scripts/check-discovery.py ./opsagent`。从源码验证时，在仓库根目录执行下方命令，需要 Go 和 Python 3。两种方式都在临时目录生成虚构日志，用真实 CLI 连续启动两次，核对同期基线、近期基线、低样本、路径脱敏和重启去重。
+使用 v0.9.0 原生包时，在解压目录执行 `python3 scripts/check-discovery.py ./opsagent`。从源码验证时，在仓库根目录执行下方命令，需要 Go 和 Python 3。两种方式都在临时目录生成虚构日志，用真实 CLI 连续启动两次，核对同期基线、近期基线、低样本、路径脱敏和重启去重。
 
 ```bash
 work=$(mktemp -d)
@@ -73,9 +73,9 @@ Linux 和 macOS 支持。保留原有增量游标、轮转顺序与单轮追平�
 - 默认策略下，请求数 1–4 时遇到单次极慢（至少 5,000 ms）或业务失败率达标只进入 `watch`。5–19 次时，慢请求（至少 1,000 ms）至少 2 次且占比至少 20% 触发 `slow_fraction`。已确认业务失败至少 2 次且达到业务比例也会告警，只有 1 次达标时仅观察。达到 `min_requests` 后使用常规 P95、5xx 和业务比例规则。所有层级都会记录极慢请求，即使 P95 正常。仅观察不触发新通知。
 - 业务告警按已确认失败数除以全部请求计算，默认阈值 1%。控制台另外展示已知业务码中的失败率。调整 `min_requests` 会移动常规规则的起点。置信度仅表示样本规模，低于 5 为低、5–19 为中、20 及以上为高，和自定义告警门槛独立，不代表故障概率。
 
-## 接口初诊（开发版）
+## 接口初诊
 
-从当前源码构建后，在上面的 CRI 或 VictoriaLogs 命令中加 `--discovery-rca`，同时把 `--history` 换成一个尚不存在的私有文件。v0.8.0 不含这个开关。默认关闭，开关状态绑定历史库。单独开启初诊只用本轮已读取的请求，不额外查询日志平台，不调用模型。模板展示仍由 `--cri-show-templates` 单独控制。
+在上面的 CRI 或 VictoriaLogs 命令中加 `--discovery-rca`，同时把 `--history` 换成一个尚不存在的私有文件。默认关闭，开关状态绑定历史库。单独开启初诊只用本轮已读取的请求，不额外查询日志平台，不调用模型。模板展示仍由 `--cri-show-templates` 单独控制。
 
 例如，用已授权的本地 CRI 文件执行一次检查。把日志路径和事件名称替换为上面配置好的值。
 
@@ -92,7 +92,7 @@ work=$(mktemp -d)
 - **阅读顺序**　从 `discovery.routes[].reasons` 查看触发条件，再看 `rca.findings` 的观察事实和 `next_check`。可选的 `sample_index` 从 0 开始，引用同一接口 `rca.samples` 中的一个例子。没有对应样本时不提供索引。辅助观察可能未达到告警线。不要把最慢请求和另一条请求的业务失败拼成同一个故障。
 - **结论边界**　仅为完整窗口中排在前面的最多 8 个告警或观察接口生成初诊，优先告警。`discovery.rca_omitted` 非零时表示未生成初诊的告警和观察接口数，包含超出 64 行展示上限的接口。初诊不改变告警、恢复或外发内容。`root_cause` 保持 `unknown`，`missing` 列出确认根因所缺的关联证据。
 
-### 关联应用事件（开发版）
+### 关联应用事件
 
 仅在 VictoriaLogs 使用。确认 `message` 能区分请求完成事件，且请求和应用事件都带有同一顶层关联字段。将以下选项加到 VictoriaLogs 命令中，替换原有的历史库路径。开始前确认有权读取该服务的应用事件。
 
@@ -106,7 +106,7 @@ work=$(mktemp -d)
 - **缺口**　`missing_key` 表示请求标识缺失或无效，`duplicate_key` 表示多条请求复用标识，`ambiguous_sample` 表示多条请求的摘要相同。`no_match` 表示没有找到同键事件，`incomplete_keys` 表示未匹配且有应用事件缺键，`time_mismatch` 表示同键事件均在容差外。`scope_mismatch`、`capacity`、`unavailable` 分别表示范围校验失败、超限、查询不可用。不会用不完整结果归因或清除告警。
 - **覆盖率与缓存**　仅应用事件查询成功时返回 `discovery.event_coverage`。`requests` 为整窗请求数，`unique_request_keys` 为只出现一次的有效请求标识数，`shared_keys` 为其中与应用事件同键的数量，`time_aligned_keys` 还要求时间符合。`unkeyed_events` 为缺少有效标识的事件行数。关联覆盖率可用 `time_aligned_keys / requests` 计算。该统计包含未进入样本列表的请求。缓存只保留汇总与状态，不存关联标识或事件正文。重放同一窗口不自动补查，即使上次关联失败。修改关联选项或需重查时使用新历史库。
 
-### 依赖耗时与资源压力（开发版）
+### 依赖耗时与资源压力
 
 在上面的事件关联命令中加 `--vl-dependencies`，使用新的私有历史库。例如在已配置数据源的环境中，先确认有权读取应用事件，再执行以下命令。
 
@@ -133,7 +133,7 @@ work=$(mktemp -d)
 
 离线复现可执行 `go test -count=1 -run 'Test(Dependency|RequestDependency|ReadDependency)' ./internal/app ./pkg/victorialogs`，使用本机回环和虚构事件。
 
-### AI 复核（开发版）
+### AI 复核
 
 同时启用初诊和业务码规则后，`routes[].overlap` 会统计同一请求上慢和失败的交集。参见[交叉分析、校验原因和本地质量评估](review-quality.md)。
 
@@ -171,19 +171,19 @@ go test -count=1 -run '^TestDiscoveryAI' ./internal/app
 
 [Diagnosis panel, offline tests and upgrades](rca-acceptance.md#english)
 
-From an unpacked v0.8.0 native archive, run `python3 scripts/check-discovery.py ./opsagent` offline. For a source checkout, use the build commands above. Choose **one** source per private history file. For growing CRI logs use `--cri-follow --cri-discover`. For VictoriaLogs set `OPSAGENT_VICTORIALOGS_URL` to an authorized HTTPS base URL and optionally inject `OPSAGENT_VICTORIALOGS_TOKEN` through the environment. Use `--victorialogs` in place of all file options. Only literal loopback IPs may use HTTP. Scope by service and, if needed, an exact namespace field/value pair. Specify `--cri-request-message` for integer millisecond `duration` and `path`. Use `--vl-message-field _msg` when ingestion renamed `message`. Otherwise provide structured requests with `duration_ms` and `route`.
+From an unpacked v0.9.0 native archive, run `python3 scripts/check-discovery.py ./opsagent` offline. For a source checkout, use the build commands above. Choose **one** source per private history file. For growing CRI logs use `--cri-follow --cri-discover`. For VictoriaLogs set `OPSAGENT_VICTORIALOGS_URL` to an authorized HTTPS base URL and optionally inject `OPSAGENT_VICTORIALOGS_TOKEN` through the environment. Use `--victorialogs` in place of all file options. Only literal loopback IPs may use HTTP. Scope by service and, if needed, an exact namespace field/value pair. Specify `--cri-request-message` for integer millisecond `duration` and `path`. Use `--vl-message-field _msg` when ingestion renamed `message`. Otherwise provide structured requests with `duration_ms` and `route`.
 
 Each successful remote window is cached once, even when empty. Allow for ingestion delay before closing a window (default 1 minute). Late arrivals are not automatically replayed. Explicit `--once --vl-backfill-days 3` requests up to three prior daily slots in addition to the latest closed slot. Each GET is limited to 10 seconds, 50,000 rows and 8 MiB. Server-side omissions cannot always be detected.
 
 The default 5-minute UTC windows require 20 requests per route. Compare against the median of at least three qualifying P95s in the last seven daily slots, falling back to the preceding seven windows. A relative alert requires both 2× and +100 ms. An optional absolute threshold or 1% HTTP 5xx can trigger during learning. Missing or sparse traffic cannot clear an open alert. Reports show up to 64 rows out of 512 routes per window, alerts first. Hash IDs are guessable. Enable `--cri-show-templates` only for reviewed, non-sensitive paths. Discovery makes no model calls by default.
 
-### Local triage (development version)
+### Local triage
 
-Build from source and add `--discovery-rca` to either discovery command with a new private history file. This opt-in stores up to three distinct projections per route and window, selected by maximum latency overall, among 5xx responses and among confirmed business failures. Each projection holds only duration, HTTP status and business classification. Sampling adds no queries. Keep template display disabled for sensitive paths.
+Add `--discovery-rca` to either discovery command with a new private history file. This opt-in stores up to three distinct projections per route and window, selected by maximum latency overall, among 5xx responses and among confirmed business failures. Each projection holds only duration, HTTP status and business classification. Sampling adds no queries. Keep template display disabled for sensitive paths.
 
 Up to eight current alerts or watches receive `rca` in priority order. `discovery.rca_omitted` counts active rows without a diagnosis, including those beyond the visible list. Look at `reasons` for alert triggers. Each finding explains a measurement and suggests a read-only check. Its optional zero-based `sample_index` points into that route's `rca.samples`. Counts and P95 come from the full window. `root_cause` stays `unknown`. Notification content is unchanged.
 
-### Application event correlation (development version)
+### Application event correlation
 
 For authorized VictoriaLogs inputs with a top-level `message` request marker, add `--discovery-rca --vl-trace-field trace_id` and use a fresh private history. The join field must be a top-level `trace_id`, `traceid` or `request_id`, even when using nested JSON. The request timestamp must mark completion. A unique key must match within the request duration plus 1 second on either side, inside the same service, configured namespace and closed window.
 
@@ -191,7 +191,7 @@ By default, only selected, unambiguous samples trigger a single event query (5 s
 
 `rca.application_events` follows sample order. Check its state before reading counts. Repeated keys and indistinguishable samples are ambiguous. Events sharing a key, timestamp and normalized level count once. A matching error alone cannot establish the cause. Successful event reads include window-wide `discovery.event_coverage`, including requests outside the displayed samples. Divide `time_aligned_keys` by `requests` to measure coverage. Missing evidence leaves the original alert intact.
 
-### Dependency evidence (development version)
+### Dependency evidence
 
 Add `--vl-dependencies` to the VictoriaLogs correlation command and use a fresh private history. With triage samples and a successful tracked read, a single event query also covers windows without usable sample keys. The same time, row and byte limits apply. No direct database, cache or broker connections are opened.
 
@@ -199,7 +199,7 @@ Use top-level `dependency` and `duration_ms` with operation completion timestamp
 
 Compare `discovery.dependency_window` with per-sample `rca.application_events[i].dependencies`. Resource readings stay window-scoped. A unique key and full containment within the actual request interval are required for timing attribution. `covered_ms` measures the union of operation intervals. A wait alone does not establish its placement. `disagreement` preserves conflicting signals. The root cause stays unconfirmed, and alerts and notifications are unchanged.
 
-### Optional AI review (development version)
+### Optional AI review
 
 Triage with a business policy includes `routes[].overlap` when available. See [overlap, validation codes and review assessment](review-quality.md#english).
 

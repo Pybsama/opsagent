@@ -1,6 +1,6 @@
 # OpsAgent usage guide
 
-[Monitor incidents and browse the local dashboard](monitor.md#english) · v0.8.0
+[Monitor incidents and browse the local dashboard](monitor.md#english) · v0.9.0
 
 [Back to project](../README.en.md) · [中文使用指南](guide.md) · [Architecture in Chinese](../ARCHITECTURE.md) · [Design notes in Chinese](../DESIGN.md) · [Contributing](../CONTRIBUTING.md)
 
@@ -14,12 +14,12 @@ Run commands from the repository root unless a section specifies a different dir
 
 [Read local Nginx logs](../examples/nginx#english) · [Redact logs, sample Linux and investigate a slow API](../examples/incident#english)
 
-**Choose a version.** This page tracks `main`. The [v0.8.0 CLI](https://github.com/sky-bai/opsagent/releases/tag/v0.8.0) includes `drill`, `replan` and `team`. See the [tagged guide](https://github.com/sky-bai/opsagent/blob/v0.8.0/docs/guide.en.md) for matching commands. Build the [MCP example](../examples/mcp-stdio) separately from source with Go 1.25+.
+**Choose a version.** This page tracks `main`. The [v0.9.0 CLI](https://github.com/sky-bai/opsagent/releases/tag/v0.9.0) includes `drill`, `replan` and `team`. See the [tagged guide](https://github.com/sky-bai/opsagent/blob/v0.9.0/docs/guide.en.md) for matching commands. Build the [MCP example](../examples/mcp-stdio) separately from source with Go 1.25+.
 
-Download a [v0.8.0 archive](https://github.com/sky-bai/opsagent/releases/tag/v0.8.0) for Linux or macOS on amd64 or arm64. [Verify the checksum](../RELEASING.md) before running `./opsagent -case slow`. The offline replay image targets Linux amd64.
+Download a [v0.9.0 archive](https://github.com/sky-bai/opsagent/releases/tag/v0.9.0) for Linux or macOS on amd64 or arm64. [Verify the checksum](../RELEASING.md) before running `./opsagent -case slow`. The offline replay image targets Linux amd64.
 
 ```sh
-docker run --rm --read-only --network=none ghcr.io/sky-bai/opsagent:v0.8.0 -case slow
+docker run --rm --read-only --network=none ghcr.io/sky-bai/opsagent:v0.9.0 -case slow
 ```
 
 ### Compare three offline reports
@@ -40,7 +40,7 @@ With Bash and jq, run `bash scripts/check-quickstart.sh ./opsagent` from the cur
 
 ### Sustained API latency
 
-Run these from the repository root. The v0.8.0 native binaries support the flag. The first two commands use a case file available in the source checkout.
+Run these from the repository root. The v0.9.0 native binaries support the flag. The first two commands use a case file available in the source checkout.
 
 ```sh
 go run ./cmd/opsagent -file examples/incidents/device-command-polling/incident.json
@@ -119,7 +119,7 @@ Explicit flags override environment variables, then YAML, then defaults. The fou
 
 Import [pkg/sdk](../pkg/sdk/sdk.go) for in-process, offline diagnosis. Call `sdk.New().Diagnose(ctx, snapshot)` for a Go value or `DiagnoseJSON(ctx, raw)` to validate the original bytes. Both accept up to 64 KiB of encoded input. Check invalid input with `errors.Is(err, sdk.ErrInvalidSnapshot)`. Omit unavailable metric groups and check `report.Missing` for missing evidence. Each finding includes a hypothesis, its sources and a verification step.
 
-The [standalone example](../examples/sdk-client/main.go) uses a local module replacement. External modules can pin the SDK with `go get github.com/sky-bai/opsagent/pkg/sdk@v0.8.0`. Run its tests separately from the root module.
+The [standalone example](../examples/sdk-client/main.go) uses a local module replacement. External modules can pin the SDK with `go get github.com/sky-bai/opsagent/pkg/sdk@v0.9.0`. Run its tests separately from the root module.
 
 ```sh
 cd examples/sdk-client

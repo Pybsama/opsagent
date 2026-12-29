@@ -2,7 +2,7 @@
 
 [English](#english) · [解析器与边界测试](../../pkg/nginxlog) · [命令入口](../../internal/app/diagnose_nginx.go)
 
-v0.8.0 原生安装包已包含 `diagnose` 和示例。解压后跳过构建命令，或用 Go 1.22+ 从源码构建。[可继续关联应用事件与主机快照](../incident)。两个文件是同一组虚构请求的不同表示，请分开运行。
+v0.9.0 原生安装包已包含 `diagnose` 和示例。解压后跳过构建命令，或用 Go 1.22+ 从源码构建。[可继续关联应用事件与主机快照](../incident)。两个文件是同一组虚构请求的不同表示，请分开运行。
 
 ```sh
 go build -o ./opsagent ./cmd/opsagent
@@ -23,7 +23,7 @@ go build -o ./opsagent ./cmd/opsagent
 
 当前窗口的错误率是 1/3。每个窗口只有几条请求，P95 恰好为最大值，样例只用于验证计算。访问日志可以说明入口延迟和错误率的变化，不能确认数据库、主机或上游服务导致了故障。`report.missing` 列出排查路径还缺哪些证据。
 
-## 核对请求数（源码版）
+## 核对请求数
 
 在上面的第二条诊断命令后加上 `--expected-previous-count 2 --expected-current-count 3`，也可以只核对其中一窗。期望值必须是正整数，来自独立计数器，且服务、方法、路由和时间边界都与筛选条件一致。不要直接用导出文件的总行数。将当前窗期望值改成 4 时，命令会在读取补充证据前失败，标准错误显示期望 4、实际 3，标准输出为空。计数相同仍可能有重复和遗漏相互抵消。
 
@@ -46,9 +46,9 @@ log_format timed '$remote_addr - $remote_user [$time_local] "$request" $status $
 
 ## English
 
-With a source build, append `--expected-previous-count 2 --expected-current-count 3` to the second diagnosis command above. Either flag works alone. Use positive counts from an independent counter for the same service, method, route and time boundaries. A mismatch stops the command before it reads supplemental evidence or writes a report. Matching counts can still hide duplicates that offset missing requests.
+Append `--expected-previous-count 2 --expected-current-count 3` to the second diagnosis command above. Either flag works alone. Use positive counts from an independent counter for the same service, method, route and time boundaries. A mismatch stops the command before it reads supplemental evidence or writes a report. Matching counts can still hide duplicates that offset missing requests.
 
-Build from source with Go 1.22+ or skip the build step in an unpacked v0.8.0 native archive. See the [multi-source example](../incident#english). Use one authorized, sanitized, frozen export per service and observation point. Keep exports out of Git. No tailing, model calls or remote collection. The service label appears in the report. Raw lines and paths do not.
+Build from source with Go 1.22+ or skip the build step in an unpacked v0.9.0 native archive. See the [multi-source example](../incident#english). Use one authorized, sanitized, frozen export per service and observation point. Keep exports out of Git. No tailing, model calls or remote collection. The service label appears in the report. Raw lines and paths do not.
 
 Use either JSON Lines or Nginx combined **with a trailing request time in seconds**. The two `log_format` definitions above describe the accepted projections. Standard combined lacks timing. With rewrites, `$uri` and the original requested path can differ. Check that both windows use the same convention. `--service` only labels the report. `--method` and `--route` select requests. A placeholder such as `:id` matches one nonempty segment. Without filters all routes and methods are aggregated.
 

@@ -7,7 +7,7 @@ Choose a [release](https://github.com/sky-bai/opsagent/releases) and an empty di
 以下示例在 Linux x86-64 上运行。Apple 芯片的 Mac 将 `linux_amd64` 换成 `darwin_arm64`。务必逐步确认命令成功。校验值可以发现文件损坏。独立验证发布者身份还需要可信的外部凭据。
 
 ```sh
-version=v0.8.0
+version=v0.9.0
 base="https://github.com/sky-bai/opsagent/releases/download/$version"
 file="opsagent_$version"_linux_amd64.tar.gz
 curl -fLO "$base/SHA256SUMS" && curl -fLO "$base/$file" &&
@@ -15,7 +15,7 @@ curl -fLO "$base/SHA256SUMS" && curl -fLO "$base/$file" &&
   tar -xzf "$file" && ./opsagent -case slow
 ```
 
-Expect `orders-api`, a P95 increase from 120 to 3,200 ms and a database lead to investigate. Samples are synthetic. The program works without a model key. The SDK can be pinned in an external Go module with `go get github.com/sky-bai/opsagent/pkg/sdk@v0.8.0`.
+Expect `orders-api`, a P95 increase from 120 to 3,200 ms and a database lead to investigate. Samples are synthetic. The program works without a model key. The SDK can be pinned in an external Go module with `go get github.com/sky-bai/opsagent/pkg/sdk@v0.9.0`.
 
 The native archives include [mixed CRI logs](examples/cri#english), [business outcomes](examples/outcomes#english) and the [offline incident walkthrough](examples/incident) and its fictional files. From the unpacked directory, try `./opsagent diagnose --file examples/nginx/timed.jsonl --service orders-api --route /orders/:id --app-log examples/incident/app.jsonl --host-file examples/incident/host.json --db-snapshot examples/incident/db.json`. Linux live CPU and memory sampling requires procfs. Offline replay works on macOS too.
 
@@ -30,9 +30,9 @@ curl -fLO "$base/$image_file" &&
 ```
 
 ```sh
-docker load -i opsagent_v0.8.0_docker_linux_amd64.tar.gz
+docker load -i opsagent_v0.9.0_docker_linux_amd64.tar.gz
 docker run --rm --pull=never --network=none --read-only --cap-drop=ALL \
-  --security-opt=no-new-privileges=true ghcr.io/sky-bai/opsagent:v0.8.0 -case slow
+  --security-opt=no-new-privileges=true ghcr.io/sky-bai/opsagent:v0.9.0 -case slow
 ```
 
 镜像仅用于离线回放，无 Shell、系统 CA 证书包和默认可写数据目录。外部配置需单独只读挂载。`-serve` 仅监听容器内的回环地址，端口映射无法把它变成外部服务。镜像不包含模型或真实监控数据。Apple 芯片的 Mac 优先选原生程序包。
@@ -40,6 +40,16 @@ docker run --rm --pull=never --network=none --read-only --cap-drop=ALL \
 ## Upgrade · 升级与回退
 
 [用两个发布包验证升级与回退 · Offline upgrade check](docs/resources/monitor-upgrade.md)
+
+**v0.9.0 · 接口诊断**　停写后备份原程序、配置与历史库。沿用原发现参数可以继续使用普通历史库。启用 `--discovery-rca`、改变关联字段或开启依赖采集时，请更换历史库。模型默认关闭。启用云端复核后，部分无效回答可能在进程预算内多请求一次。回退时恢复旧程序、原参数与配套旧库。请勿用旧版打开诊断库。
+
+Stop writers and back up the program, configuration and history. Keep ordinary discovery settings unchanged to reuse existing history. Use a fresh file for sampling, trace correlation or dependency tracking. Optional cloud review can spend one additional budget slot on a rejected answer. Roll back with the original flags, binary and matching database. [Upgrade drill](docs/rca-acceptance.md#english)
+
+在解压后的原生包中离线验证，无需密钥。Run this offline from an extracted native archive.
+
+```sh
+python3 scripts/check-discovery.py ./opsagent --rca
+```
 
 **v0.8.0 · 接口发现** 停止监控并备份程序和历史库。启用[自动发现](docs/discovery.md)、切换数据源、改变策略或做固定窗口回放时，请使用独立的新历史库。初次学习期间仍可触发绝对阈值告警。回退时恢复旧程序和配套备份。解压原生包后可用 Python 3 运行 `python3 scripts/check-discovery.py ./opsagent`，无需接入真实日志。
 
