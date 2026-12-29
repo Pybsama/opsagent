@@ -6,6 +6,7 @@ import (
 )
 
 type discoveryRCA struct {
+	Recall      *caseRecall        `json:"case_recall,omitempty"`
 	Review      *discoveryReview   `json:"review,omitempty"`
 	Application []eventLink        `json:"application_events,omitempty"`
 	RootCause   string             `json:"root_cause"`

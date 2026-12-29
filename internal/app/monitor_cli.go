@@ -20,6 +20,8 @@ import (
 )
 
 type monitorConfig struct {
+	book                                *casebook
+	caseEnv                             string
 	policyFile                          string
 	rules                               discoveryRules
 	vl                                  victoriaInput
@@ -51,6 +53,9 @@ func parseMonitor(ctx context.Context, args []string, out io.Writer) (monitorCon
 	singleString(fs, &c.cri, "cri-file", "单服务 CRI 文件，默认固定导出，不能与其他日志源同用")
 	c.stream.bind(fs)
 	singleString(fs, &c.policyFile, "discovery-policy", "自动发现本地 JSON 策略，包含按路由阈值与业务成功码")
+	var casePath string
+	singleString(fs, &casePath, "casebook", "接口初诊的只读本地案例库 JSON")
+	singleString(fs, &c.caseEnv, "casebook-env", "本地案例库的精确环境标签")
 	c.vl.bind(fs)
 	singleString(fs, &c.method, "method", "CRI 请求方法（精确匹配）")
 	singleString(fs, &c.service, "service", "非敏感服务标签，通知会包含此标签")
@@ -87,6 +92,9 @@ func parseMonitor(ctx context.Context, args []string, out io.Writer) (monitorCon
 		return c, err
 	}
 	if err := c.configureStream(fs); err != nil {
+		return c, err
+	}
+	if err := c.loadCasebook(casePath); err != nil {
 		return c, err
 	}
 	if hasFlag(fs, "rank-routes", "rank-min-requests", "rank-limit") {
