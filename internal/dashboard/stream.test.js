@@ -8,6 +8,7 @@ const vm = require("node:vm");
 class Element {
   constructor(tag) { this.tagName = tag; }
   children = [];
+  get childElementCount() { return this.children.filter(child => child instanceof Element).length; }
   dataset = {};
   setAttribute(name, value) { this[name] = value; }
   append(...items) { this.children.push(...items); }
@@ -262,6 +263,38 @@ test("UTC minute chart keeps measured zeroes and breaks lines at gaps without in
   assert.equal(marks.filter(m => m.class === "gap").length, 2);
   assert.equal(marks.filter(m => m.tagName === "line" && m.class === "p95").length, 1);
   assert.equal(marks.filter(m => m.tagName === "circle" && m.class === "p50" && m.cy === 128).length, 4);
+});
+
+test("CRI and outcome samples label raw fields and divide failures by decidable requests", () => {
+  const metrics = {matched: 10, success: 3, failure: 1, cancelled: 2, unknown: 4,
+    decidable: 4, http_200_failures: 1, errors_5xx: 0, future_metric: 17};
+  const samples = [
+    {source: "cri", metrics: {...metrics, stdout: 8, stderr: 2, p50_ms: 13, p95_ms: 42, p99_ms: 91}},
+    {source: "outcomes", metrics}
+  ];
+  dashboard.showLatest({samples});
+  dashboard.showDetail({samples});
+  for (const id of ["evidence", "detail"]) {
+    const [cri, outcomes] = getElementById(id).querySelectorAll(".sample");
+    assert.match(cri.textContent, /CRI 容器请求.*标准输出行数 stdout 8.*标准错误行数 stderr 2/);
+    assert.match(cri.textContent, /p50_ms 13 ms.*p95_ms 42 ms.*p99_ms 91 ms/);
+    assert.match(outcomes.textContent, /业务结果/);
+    for (const row of [cri, outcomes]) {
+      assert.match(row.textContent, /业务失败率 25\.00%.*失败 1 次，成功与失败共 4 次/);
+      assert.match(row.textContent, /匹配请求数 matched 10.*HTTP 200 业务失败数 http_200_failures 1/);
+      assert.match(row.textContent, /future_metric 17/);
+    }
+  }
+});
+
+test("sample rates distinguish zero, no decidable requests and legacy data", () => {
+  const render = (metrics, source = "outcomes") => dashboard.sampleBlock([{source, metrics}]).textContent;
+  assert.match(render({failure: 0, decidable: 3, errors_5xx: 2}), /业务失败率 0\.00%/);
+  assert.match(render({failure: 0, decidable: 0}), /业务失败率 不可计算/);
+  for (const metrics of [{failure: 1}, {decidable: 4}, {failure: null, decidable: 2}, {failure: 3, decidable: 2}]) {
+    assert.doesNotMatch(render(metrics), /业务失败率|NaN|Infinity/);
+  }
+  assert.doesNotMatch(render({failure: 1, decidable: 2}, "api"), /业务失败率/);
 });
 
 test("rolling sample protection does not suppress minute values or HTTP errors", () => {

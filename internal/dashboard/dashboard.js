@@ -14,13 +14,17 @@ let selectedID;
 const sources = {
   mysql: "MySQL", redis: "Redis", rabbitmq: "RabbitMQ", aliyun: "阿里云",
   api: "API", db: "连接池", sql: "慢 SQL", host: "主机", logs: "应用日志", network: "网络",
-  cri: "CRI", victorialogs: "VictoriaLogs", discovery: "接口发现"
+  cri: "CRI", outcomes: "业务结果", victorialogs: "VictoriaLogs", discovery: "接口发现"
 };
 const metrics = {
   oldest_trx_ms: "最老活跃事务时长", lock_waiters: "等锁事务数", max_lock_wait_ms: "最长锁等待",
   hit_rate_pct: "缓存命中率", connected_clients: "客户端连接数", memory_pct: "内存使用率",
   previous_lag: "期初积压", lag: "期末积压", in_per_s: "发布速率", out_per_s: "确认速率",
   cpu_pct: "CPU 使用率", previous_p95_ms: "前窗 P95", p95_ms: "当前 P95", requests: "请求数",
+  p50_ms: "当前 P50", p99_ms: "当前 P99", matched: "匹配请求数",
+  stdout: "标准输出行数", stderr: "标准错误行数", success: "业务成功数", failure: "业务失败数",
+  cancelled: "已取消数", unknown: "结果未知数", decidable: "可判定请求数",
+  http_200_failures: "HTTP 200 业务失败数",
   errors_5xx: "5xx 错误数", pool_timeouts: "等待连接超时", upstream_errors: "上游错误",
   consumer_errors: "消费失败", in_use: "占用连接数", capacity: "连接上限", wait_ms: "获取连接 P95",
   previous_count: "前窗慢 SQL 数", count: "当前慢 SQL 数", max_ms: "最慢耗时",
@@ -846,8 +850,18 @@ function sampleBlock(samples) {
     let end = timestamp(sample.end);
     if (start.slice(0, 10) === end.slice(0, 10) && end.length > 10) end = end.slice(11);
     const heading = node("div", null, "line");
-    heading.append(node("h4", label(sources, sample.source)), node("time", start + " 至 " + end + " UTC"));
+    const name = sample.source === "cri" ? "CRI 容器请求" : label(sources, sample.source);
+    heading.append(node("h4", name), node("time", start + " 至 " + end + " UTC"));
     row.append(heading);
+    const {failure, decidable} = sample.metrics || {};
+    if ((sample.source === "cri" || sample.source === "outcomes") &&
+        validCount(failure) && validCount(decidable) && failure <= decidable) {
+      const rate = decidable ? (100 * failure / decidable).toFixed(2) + "%" : "不可计算";
+      const summary = node("div", null, "meta");
+      summary.append(node("strong", "业务失败率 " + rate),
+        node("span", "失败 " + failure + " 次，成功与失败共 " + decidable + " 次"));
+      row.append(summary);
+    }
     const values = node("dl");
     for (const [key, value] of Object.entries(sample.metrics || {})) {
       const pair = node("div");
