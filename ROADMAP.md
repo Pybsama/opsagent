@@ -57,11 +57,17 @@ This is a development preview. Plans describe intended work and may change with 
 - Check the core, SDK example and MCP modules, the three quick-start cases, configuration replay and offline evaluation in [GitHub Actions](.github/workflows/ci.yml).
 - Configure simulated collection through [YAML](configs/collect.example.yaml), environment variables or explicit flags. Inspect the effective settings with `collect -check-config`.
 
+## v0.10.0 · Reviewed incident retrieval
+
+[Milestone](https://github.com/sky-bai/opsagent/milestone/3) · [Offline example / 离线复现](examples/casebook)
+
+- [#124](https://github.com/sky-bai/opsagent/issues/124)–[#126](https://github.com/sky-bai/opsagent/issues/126) · Validate reviewed files, retrieve within scope and cite cases in discovery reports. 校验案例、按证据检索和监控接入。
+- [#127](https://github.com/sky-bai/opsagent/issues/127)–[#129](https://github.com/sky-bai/opsagent/issues/129) · Optional model citations, dashboard and offline evaluation. 受约束的模型引用、诊断面板与检索质量评估。
+
 ## Next · 下一步
 
 | Area | 验收目标 |
 | --- | --- |
-| Monitoring integration | 在 Nginx 离线导出的基础上，加入独立计数核对，验证文件轮转和采样造成的数据缺口。 |
 | Evaluation | 使用可分享的脱敏场景比较排查方向、缺失证据、错误归因与模型调用成本。 |
 
 ## Contribute · 参与

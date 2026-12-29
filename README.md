@@ -38,6 +38,8 @@ go run github.com/sky-bai/opsagent/cmd/opsagent@v0.9.0 -case slow
 
 **v0.9.0 新增**　[接口诊断与证据面板](docs/rca-acceptance.md) · 在[接口发现](docs/discovery.md)中加 `--discovery-rca` 并使用新历史库。默认本地分析，云端复核需另行开启。
 
+**开发分支**　[从人工复盘中检索历史故障](examples/casebook) · 用虚构数据校验案例库，按服务、环境和证据给出本地核查建议。
+
 **多接口监控**　[同一份日志监控 2 至 8 个接口](docs/cri-follow.md#同一份日志监控多个接口)，分别查看延迟、错误率、告警与恢复。
 
 **增量监控**　[用持续追加的容器日志监控一个接口](docs/cri-follow.md)，查看跨批次 P95、慢请求占比、5xx 和日志缺口。

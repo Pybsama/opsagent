@@ -106,6 +106,7 @@ func (m *monitor) discoveryRound(ctx context.Context, at time.Time) (incident, e
 	if err != nil {
 		return e, err
 	}
+	c.recallCases(&e)
 	return e, m.journal.record(e)
 }
 

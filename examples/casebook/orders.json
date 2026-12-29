@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "cases": [
+    {
+      "id": "KB-0001",
+      "revision": 2,
+      "environment": "lab",
+      "service": "orders-api",
+      "status": "confirmed",
+      "reviewed_at": "2025-02-01T00:00:00Z",
+      "valid_until": "2030-01-01T00:00:00Z",
+      "signals": ["latency", "http"],
+      "past_cause": "虚构旧案中，上游响应时间超过了网关超时阈值。",
+      "verified_by": "逐条对齐网关 504 与上游完成时间，并在隔离环境复现。",
+      "check": "compare_status"
+    },
+    {
+      "id": "KB-0002",
+      "revision": 1,
+      "environment": "lab",
+      "service": "orders-api",
+      "status": "confirmed",
+      "reviewed_at": "2025-03-01T00:00:00Z",
+      "valid_until": "2030-01-01T00:00:00Z",
+      "signals": ["latency", "mysql"],
+      "past_cause": "虚构旧案中，长事务引发同一订单的锁等待。",
+      "verified_by": "将请求耗时与阻塞事务的持锁区间对齐，复现了等待。",
+      "check": "check_db_wait"
+    }
+  ]
+}
