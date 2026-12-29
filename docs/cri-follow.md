@@ -2,7 +2,7 @@
 
 [English](#english) · [固定导出与纯增量读取](../examples/cri) · [监控与通知](monitor.md) · [完整性检测的边界](resources/rotation-recovery.md)
 
-`monitor --live --cri-follow` 把增量读取、滚动时间窗和事件历史接在一起。支持标准 CRI 和混合应用日志。v0.9.0 的 Linux 和 macOS 原生包支持单接口监控，也支持[同一份日志监控多个接口](#同一份日志监控多个接口)。
+`monitor --live --cri-follow` 把增量读取、滚动时间窗和事件历史接在一起。支持标准 CRI 和混合应用日志。v0.10.0 的 Linux 和 macOS 原生包支持单接口监控，也支持[同一份日志监控多个接口](#同一份日志监控多个接口)。
 
 ## 在本机复现
 
@@ -208,7 +208,7 @@ watch_routes --once
 
 ## English
 
-Unpack a v0.9.0 native archive or build from source, then run the Bash example above on Linux or macOS. This opt-in mode follows one CRI method and route with a private history database and numbered archives. It does not require an external model or notifier. Existing `tail` and fixed-export monitors keep their previous behavior.
+Unpack a v0.10.0 native archive or build from source, then run the Bash example above on Linux or macOS. This opt-in mode follows one CRI method and route with a private history database and numbered archives. It does not require an external model or notifier. Existing `tail` and fixed-export monitors keep their previous behavior.
 
 The five-minute default window ends at the last UTC minute boundary. P95 uses an exact histogram across batches. Both the slow count (duration at least the configured threshold) and HTTP 5xx count use all matched requests as the denominator. The example yields 20 requests, P95 of 2,100 ms, two slow requests and one HTTP 503. Run it before the next minute boundary. Older samples alone cannot establish recovery.
 

@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.10.0
+
+**故障知识库与受控引用 · Reviewed incident retrieval**
+
+- [本地故障知识库](https://github.com/sky-bai/opsagent/tree/v0.10.0/examples/casebook) · `casebook check` 校验人工复盘，`casebook search` 按环境、服务、有效期和当前信号选出最多三条历史参考。Local retrieval uses a reviewed JSON file. No model or vector database is required.
+- [接口诊断](https://github.com/sky-bai/opsagent/blob/v0.10.0/docs/discovery.md) · 用 `--casebook` 和 `--casebook-env` 为 CRI 或 VictoriaLogs 初诊增加历史参考。桌面面板分开展示当前观察、历史编号与修订、命中信号和下一步核查。A match suggests a check. It cannot confirm the current root cause.
+- [模型引用](https://github.com/sky-bai/opsagent/blob/v0.10.0/docs/monitor-ai.md) · `--ai-case-references` 默认关闭。显式开启后，仅对匹配的接口复核，沿用请求预算和本地校验。Opting in adds fixed historical signal names and temporary references to the existing aggregate payload. Case IDs and narratives remain local.
+- **控制台 · Dashboard**　补充业务失败率分母、采样指标单位、进程请求预算与累计 Token，区分单次用量。The dashboard labels CRI and business metrics and separates cumulative usage from the last model request. Thanks to @yaoboyuzuishuai for #132 and #133.
+- [离线验收](https://github.com/sky-bai/opsagent/blob/v0.10.0/docs/casebook-acceptance.md) · 原生包附带虚构案例、16 条标注查询及验收脚本。The fixtures check retrieval, abstention and scope isolation. They do not measure production diagnosis accuracy.
+
+**升级 · Upgrade**　保持原配置、不启用检索时可沿用相同范围的 v0.9.0 初诊历史。启用或停用检索、更换环境时使用独立历史库。更改案例后需重启。Use a separate `--history` file when switching retrieval on or off or changing the environment. Restart after updating the file. Keep reviewed casebooks private.
+
 ## v0.9.0
 
 **接口诊断与证据复核 · Route diagnosis and evidence review**

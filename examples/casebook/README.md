@@ -2,7 +2,7 @@
 
 [English](#english) · [虚构样例](orders.json) · [接口发现](../../docs/discovery.md) · [离线验收 / Evaluation](../../docs/casebook-acceptance.md)
 
-这是 v0.10.0 开发分支中的本地检索功能，请从源码运行。v0.9.0 的二进制还没有这些命令。
+从 v0.10.0 起可在原生安装包中运行。解压后在安装包根目录把下方的 `go run ./cmd/opsagent` 换为 `./opsagent`。
 
 ## 用一条反例理解命中条件
 
@@ -90,7 +90,7 @@ node --test internal/dashboard/stream.test.js
 
 ## English
 
-Build from the development branch. The released v0.9.0 CLI predates this feature. Run the first block from the repository root to check two fictional reviews and find KB-0001. Change the signals to `latency` alone and expect an empty list. The second block generates a local CRI file on Linux or macOS and runs a single discovery window without external services.
+In an extracted v0.10.0 native archive, replace `go run ./cmd/opsagent` with `./opsagent` in the examples above. Run the first block from the repository root to check two fictional reviews and find KB-0001. Change the signals to `latency` alone and expect an empty list. The second block generates a local CRI file on Linux or macOS and runs a single discovery window without external services.
 
 Use a trusted, sanitized JSON file with `schema: 1`, up to 128 cases and a total size of 64 KiB. Keep one revision per ID. Only confirmed cases with matching service and environment, all required signals, and `reviewed_at <= window end < valid_until` qualify. Revoked cases never qualify. Rank by required signal count, review recency and ascending ID. Only the top three are returned. This is deterministic retrieval. No embedding or generation provider is required.
 
