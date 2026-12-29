@@ -8,7 +8,7 @@
 
 ## 先离线验证
 
-使用 v0.9.0 原生包时，在解压目录执行 `python3 scripts/check-discovery.py ./opsagent`。从源码验证时，在仓库根目录执行下方命令，需要 Go 和 Python 3。两种方式都在临时目录生成虚构日志，用真实 CLI 连续启动两次，核对同期基线、近期基线、低样本、路径脱敏和重启去重。
+使用 v0.10.0 原生包时，在解压目录执行 `python3 scripts/check-discovery.py ./opsagent`。从源码验证时，在仓库根目录执行下方命令，需要 Go 和 Python 3。两种方式都在临时目录生成虚构日志，用真实 CLI 连续启动两次，核对同期基线、近期基线、低样本、路径脱敏和重启去重。
 
 ```bash
 work=$(mktemp -d)
@@ -174,7 +174,7 @@ node --test internal/dashboard/stream.test.js
 
 [Diagnosis panel, offline tests and upgrades](rca-acceptance.md#english)
 
-From an unpacked v0.9.0 native archive, run `python3 scripts/check-discovery.py ./opsagent` offline. For a source checkout, use the build commands above. Choose **one** source per private history file. For growing CRI logs use `--cri-follow --cri-discover`. For VictoriaLogs set `OPSAGENT_VICTORIALOGS_URL` to an authorized HTTPS base URL and optionally inject `OPSAGENT_VICTORIALOGS_TOKEN` through the environment. Use `--victorialogs` in place of all file options. Only literal loopback IPs may use HTTP. Scope by service and, if needed, an exact namespace field/value pair. Specify `--cri-request-message` for integer millisecond `duration` and `path`. Use `--vl-message-field _msg` when ingestion renamed `message`. Otherwise provide structured requests with `duration_ms` and `route`.
+From an unpacked v0.10.0 native archive, run `python3 scripts/check-discovery.py ./opsagent` offline. For a source checkout, use the build commands above. Choose **one** source per private history file. For growing CRI logs use `--cri-follow --cri-discover`. For VictoriaLogs set `OPSAGENT_VICTORIALOGS_URL` to an authorized HTTPS base URL and optionally inject `OPSAGENT_VICTORIALOGS_TOKEN` through the environment. Use `--victorialogs` in place of all file options. Only literal loopback IPs may use HTTP. Scope by service and, if needed, an exact namespace field/value pair. Specify `--cri-request-message` for integer millisecond `duration` and `path`. Use `--vl-message-field _msg` when ingestion renamed `message`. Otherwise provide structured requests with `duration_ms` and `route`.
 
 Each successful remote window is cached once, even when empty. Allow for ingestion delay before closing a window (default 1 minute). Late arrivals are not automatically replayed. Explicit `--once --vl-backfill-days 3` requests up to three prior daily slots in addition to the latest closed slot. Each GET is limited to 10 seconds, 50,000 rows and 8 MiB. Server-side omissions cannot always be detected.
 

@@ -7,7 +7,7 @@ Choose a [release](https://github.com/sky-bai/opsagent/releases) and an empty di
 以下示例在 Linux x86-64 上运行。Apple 芯片的 Mac 将 `linux_amd64` 换成 `darwin_arm64`。务必逐步确认命令成功。校验值可以发现文件损坏。独立验证发布者身份还需要可信的外部凭据。
 
 ```sh
-version=v0.9.0
+version=v0.10.0
 base="https://github.com/sky-bai/opsagent/releases/download/$version"
 file="opsagent_$version"_linux_amd64.tar.gz
 curl -fLO "$base/SHA256SUMS" && curl -fLO "$base/$file" &&
@@ -15,7 +15,7 @@ curl -fLO "$base/SHA256SUMS" && curl -fLO "$base/$file" &&
   tar -xzf "$file" && ./opsagent -case slow
 ```
 
-Expect `orders-api`, a P95 increase from 120 to 3,200 ms and a database lead to investigate. Samples are synthetic. The program works without a model key. The SDK can be pinned in an external Go module with `go get github.com/sky-bai/opsagent/pkg/sdk@v0.9.0`.
+Expect `orders-api`, a P95 increase from 120 to 3,200 ms and a database lead to investigate. Samples are synthetic. The program works without a model key. The SDK can be pinned in an external Go module with `go get github.com/sky-bai/opsagent/pkg/sdk@v0.10.0`.
 
 The native archives include [mixed CRI logs](examples/cri#english), [business outcomes](examples/outcomes#english) and the [offline incident walkthrough](examples/incident) and its fictional files. From the unpacked directory, try `./opsagent diagnose --file examples/nginx/timed.jsonl --service orders-api --route /orders/:id --app-log examples/incident/app.jsonl --host-file examples/incident/host.json --db-snapshot examples/incident/db.json`. Linux live CPU and memory sampling requires procfs. Offline replay works on macOS too.
 
@@ -30,14 +30,28 @@ curl -fLO "$base/$image_file" &&
 ```
 
 ```sh
-docker load -i opsagent_v0.9.0_docker_linux_amd64.tar.gz
+docker load -i opsagent_v0.10.0_docker_linux_amd64.tar.gz
 docker run --rm --pull=never --network=none --read-only --cap-drop=ALL \
-  --security-opt=no-new-privileges=true ghcr.io/sky-bai/opsagent:v0.9.0 -case slow
+  --security-opt=no-new-privileges=true ghcr.io/sky-bai/opsagent:v0.10.0 -case slow
 ```
 
 镜像仅用于离线回放，无 Shell、系统 CA 证书包和默认可写数据目录。外部配置需单独只读挂载。`-serve` 仅监听容器内的回环地址，端口映射无法把它变成外部服务。镜像不包含模型或真实监控数据。Apple 芯片的 Mac 优先选原生程序包。
 
 ## Upgrade · 升级与回退
+
+**v0.10.0 · 本地故障知识库**　升级前备份配置和历史库。维持 v0.9.0 原有接口初诊参数、不开启案例库时，可以沿用同范围历史。首次启用或停用案例库、更换环境时，使用独立的 `--history` 文件。案例文件只在启动时读取，调整修订或撤销案例后重启。模型引用默认关闭，需在已启用的云端复核上另加 `--ai-case-references`。请先确认允许外发固定信号与临时引用。
+
+Back up your configuration and history. Unchanged v0.9.0 discovery settings can reuse their matching history. Use a separate journal when enabling or disabling retrieval or switching environments. Restart to load a revised casebook. Sharing fixed historical signals and temporary handles with an enabled model requires explicit opt-in. [Offline walkthrough · 离线示例](examples/casebook/README.md)
+
+在解压目录运行以下命令。From an extracted native archive, check the two fictional cases and run the [offline evaluation](docs/casebook-acceptance.md#english) with Python 3.9+.
+
+```sh
+./opsagent casebook check --file examples/casebook/orders.json
+./opsagent casebook search --file examples/casebook/orders.json \
+  --env lab --service orders-api --as-of 2026-01-01T00:00:00Z --signals latency,http
+python3 scripts/check-casebook.py ./opsagent
+```
+
 
 [用两个发布包验证升级与回退 · Offline upgrade check](docs/resources/monitor-upgrade.md)
 

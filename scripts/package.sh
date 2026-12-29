@@ -31,7 +31,8 @@ sed -i "s|(monitor-ai.md|(https://github.com/sky-bai/opsagent/blob/$version/docs
 # Keep the walkthrough usable offline, with links back to the tagged reference.
 sed -i "s|(monitor.md)|(https://github.com/sky-bai/opsagent/blob/$version/docs/monitor.md)|g; s|(resources/rotation-recovery.md)|(https://github.com/sky-bai/opsagent/blob/$version/docs/resources/rotation-recovery.md)|g" "$stage/docs/cri-follow.md"
 mkdir -p "$stage/examples/casebook/eval"
-cp examples/casebook/orders.json "$stage/examples/casebook/"
+cp examples/casebook/{orders.json,README.md} "$stage/examples/casebook/"
+sed -i "s|(../../docs/monitor-ai.md)|(https://github.com/sky-bai/opsagent/blob/$version/docs/monitor-ai.md)|g" "$stage/examples/casebook/README.md"
 cp examples/casebook/eval/{cases,queries}.json "$stage/examples/casebook/eval/"
 cp examples/incident/{app.jsonl,db.json,host.json,README.md} "$stage/examples/incident/"
 cp examples/cri/{requests.cri,mixed.cri,discovery-policy.json,README.md} "$stage/examples/cri/"
@@ -68,6 +69,10 @@ done
   test -s docs/rca-acceptance.md
   test -s docs/review-quality.md
   test -s docs/casebook-acceptance.md
+  test -s examples/casebook/README.md
+  ./opsagent casebook search --file examples/casebook/orders.json \
+    --env lab --service orders-api --as-of 2026-01-01T00:00:00Z --signals latency,http |
+    jq -e '.root_cause == "unknown" and [.historical_cases[].id] == ["KB-0001"] and .historical_cases[0].revision == 2'
   ./opsagent casebook check --file examples/casebook/orders.json | jq -e '.cases == 2'
   python3 scripts/test_casebook.py
   python3 scripts/check-casebook.py ./opsagent

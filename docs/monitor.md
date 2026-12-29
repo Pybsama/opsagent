@@ -4,7 +4,7 @@
 
 ## 先看一个完整周期
 
-在源码根目录执行第一行。使用 v0.9.0 原生包时，解压后从第二行开始。以下演练只读内置虚构数据，不需要密钥。
+在源码根目录执行第一行。使用 v0.10.0 原生包时，解压后从第二行开始。以下演练只读内置虚构数据，不需要密钥。
 
 ```sh
 go build -o ./opsagent ./cmd/opsagent
@@ -42,7 +42,7 @@ go build -o ./opsagent ./cmd/opsagent
 
 ![虚构路由的耗时分位数、低样本和缺失窗口](assets/route-trend.png)
 
-下方是源码运行方式。使用 v0.9.0 原生包时，运行本页开头的演练命令即可。无需真实日志或外部服务。
+下方是源码运行方式。使用 v0.10.0 原生包时，运行本页开头的演练命令即可。无需真实日志或外部服务。
 
 ```sh
 go run ./cmd/opsagent monitor --demo --every 5s --dashboard 8787
@@ -101,7 +101,7 @@ go run ./cmd/opsagent monitor --demo --every 5s --dashboard 8787
 
 在前面的真实监控命令末尾按需追加下列参数。首次接入时建议先运行 `--once` 检查采集权限，随后使用新的历史库启用外发。
 
-- 用 `--ai --ai-provider deepseek --ai-budget 3 --ai-max-output-tokens 256` 指定提供方和预算。可选 `deepseek`、`openai` 或 `ollama-cloud`。显式选择 `ollama-cloud` 时使用 1214 版，默认开启 `max` 思考，v0.9.0 每次输出默认上限为 8192 Token。仅传 `--ai` 沿用原模型和关闭思考的配置。v0.9.0 在回答未通过指定校验且预算充足时最多再请求一次，两次分别扣减额度。`--ai-budget 1` 禁止第二次请求。进程重启后重新计数。正常、纯缺失、恢复和重复轮次不请求模型。详见[三组虚构告警、提供方和用量说明](monitor-ai.md)。
+- 用 `--ai --ai-provider deepseek --ai-budget 3 --ai-max-output-tokens 256` 指定提供方和预算。可选 `deepseek`、`openai` 或 `ollama-cloud`。显式选择 `ollama-cloud` 时使用 1214 版，默认开启 `max` 思考，v0.10.0 每次输出默认上限为 8192 Token。仅传 `--ai` 沿用原模型和关闭思考的配置。v0.10.0 在回答未通过指定校验且预算充足时最多再请求一次，两次分别扣减额度。`--ai-budget 1` 禁止第二次请求。进程重启后重新计数。正常、纯缺失、恢复和重复轮次不请求模型。详见[三组虚构告警、提供方和用量说明](monitor-ai.md)。
 - 发送固定来源名、指标数值、时间跨度与距今时长、缺失来源和规则生成的候选。服务标签、实例标识、队列名、密钥、日志原文和本地路径均不进入提示词。聚合数据也可能敏感。模型仅排序候选，输出须引用有效证据。超时、非法引用或额度耗尽时保留规则建议。系统不会执行模型生成的命令。
 - `--notify feishu`、`--notify dingtalk` 或 `--notify wecom` 选择一个[群机器人](../pkg/notify)。需配置 `OPSAGENT_NOTIFY_WEBHOOK`，支持的加签方式另用 `OPSAGENT_NOTIFY_SECRET`。通知会包含服务标签、时间、异常信号、缺失来源和验证建议。请先取得接收方授权。
 - 每轮并发读取选定来源，完成后再等待 `--every`（默认 1m，5s–24h）。检测到异常且部分采集失败时仍输出 `alert` 和 `missing`。当所有来源均可用并且信号清零后才记录恢复。缺失原因排查可单独运行 `sample --live`，或检查授权、日志覆盖和云端指标时间。
@@ -139,4 +139,4 @@ You can also [monitor business results](../examples/outcomes#english) with `--ou
 
 The next round starts one minute after completion by default. Use `--once` for JSON output and a nonzero exit on missing inputs or failed delivery. Use a separate private history file for each environment and target. The loopback dashboard has no login. Keep the port and reports private.
 
-Cloud ranking and notifications are disabled by default. The CLI supports [DeepSeek, OpenAI and Ollama Cloud](monitor-ai.md#english) with `--ai --ai-provider NAME`. Legacy `--ai` selects Ollama Cloud with thinking off. In v0.9.0, explicit `--ai-provider ollama-cloud` defaults to max thinking and an 8192-token output cap per request. Only validated choices can prioritize checks. The default budget is three attempts per process. Selected validation failures can trigger one more attempt, which consumes another slot. Set `--ai-budget 1` for a single attempt. Restarting resets the budget. Cloud requests may cost money. With `--notify`, an authorized [chat robot](../pkg/notify) receives a service label, time, symptoms and verification guidance. Changed alerts share a ten-minute cooldown. Delivery failures are recorded without automatic retry. This tool cannot guarantee exactly-once delivery.
+Cloud ranking and notifications are disabled by default. The CLI supports [DeepSeek, OpenAI and Ollama Cloud](monitor-ai.md#english) with `--ai --ai-provider NAME`. Legacy `--ai` selects Ollama Cloud with thinking off. In v0.10.0, explicit `--ai-provider ollama-cloud` defaults to max thinking and an 8192-token output cap per request. Only validated choices can prioritize checks. The default budget is three attempts per process. Selected validation failures can trigger one more attempt, which consumes another slot. Set `--ai-budget 1` for a single attempt. Restarting resets the budget. Cloud requests may cost money. With `--notify`, an authorized [chat robot](../pkg/notify) receives a service label, time, symptoms and verification guidance. Changed alerts share a ten-minute cooldown. Delivery failures are recorded without automatic retry. This tool cannot guarantee exactly-once delivery.

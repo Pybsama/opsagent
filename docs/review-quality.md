@@ -59,7 +59,7 @@ python3 scripts/test_review_quality.py
 
 Enable discovery triage and a business policy for exact per-route `overlap` counts. Slow means duration at or above the effective positive `api_p95_ms`, otherwise `slow_ms`. The original slow-fraction rule is unchanged. Missing joint data is omitted. Unknown outcomes never count as successes. With explicit AI access, latency and business candidates share four additional aggregate facts: the threshold, slow count, slow failures and slow unknowns. No identifiers or raw replies are included.
 
-For a final invalid reply, `ai_validation` identifies the failure without retaining model text. In v0.9.0, ranking and discovery can request one correction if budget remains. Only `empty`, `json`, `fields`, `answer_size`, `truncated`, `primary`, `alternative`, `evidence`, `counter` and `history` qualify. Network and HTTP errors, `envelope`, `tool_call`, `response_size` and `output_limit` never qualify.
+For a final invalid reply, `ai_validation` identifies the failure without retaining model text. In v0.10.0, ranking and discovery can request one correction if budget remains. Only `empty`, `json`, `fields`, `answer_size`, `truncated`, `primary`, `alternative`, `evidence`, `counter` and `history` qualify. Network and HTTP errors, `envelope`, `tool_call`, `response_size` and `output_limit` never qualify.
 
 Check `ai_repair.first_validation` and optional `ai_repair.first_usage`. The field `ai_repair.status` reports `recovered` (second answer validated), `failed`, `budget` (no slot left) or `cancelled`. When known, `usage` covers the last attempted request. Process totals in `ai_budget` already include all attempts.
 
