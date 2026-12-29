@@ -154,6 +154,46 @@ test("preserve open aliases on a refresh and remove route rows on legacy input",
   assert.doesNotMatch(container.textContent, /checkout|lookup/);
 });
 
+test("budget snapshots remain cumulative across refreshes and separate from request usage", () => {
+  const ai_budget = {limit: 3, attempts: 1, remaining: 2, prompt_tokens: 90,
+    completion_tokens: 30, total_tokens: 120, unknown_requests: 0};
+  const event = {ai_status: "selected", ai_budget, ai: {hypothesis: "检查连接池"}, usage: {total_tokens: 120}};
+  const skipped = {ai_status: "skipped", ai_budget: {...ai_budget}, discovery};
+  dashboard.showLatest(event);
+  dashboard.showLatest(skipped);
+  dashboard.showDetail(event);
+  const latest = getElementById("evidence");
+  const detail = getElementById("detail");
+  for (const surface of [latest, detail]) {
+    assert.equal(surface.querySelectorAll(".ai-budget").length, 1);
+    assert.match(surface.textContent, /剩余 2 次.*已尝试 1 次.*上限 3 次/);
+    assert.match(surface.textContent, /已知累计 Token 120.*输入 Token 90.*输出 Token 30.*用量未知的请求 0/);
+    assert.match(surface.textContent, /进程重启.*重置/);
+    assert.doesNotMatch(surface.textContent, /240|可能更高/);
+  }
+  assert.match(latest.textContent, /当前进程的 AI 请求预算/);
+  assert.match(latest.textContent, /本轮接口采样见下方的接口发现/);
+  assert.match(detail.textContent, /事件发生时的 AI 请求预算.*最后一次模型请求用量.*120 Token/);
+  dashboard.showLatest({ai_status: "budget", ai_budget: {...ai_budget, attempts: 3, remaining: 0, unknown_requests: 2}});
+  assert.match(latest.textContent, /已用尽.*剩余 0 次.*用量未知的请求 2.*实际 Token 总量可能更高/);
+  assert.match(detail.textContent, /剩余 2 次/);
+});
+
+test("absent and disabled budgets clear old counters without hiding reported usage", () => {
+  const snapshot = {id: "fallback", ai_status: "fallback", ai_budget: {limit: 2, remaining: 1}, usage: {total_tokens: 35}};
+  for (const event of [{id: "legacy", usage: snapshot.usage}, {id: "off", ai_status: "disabled", ai_budget: snapshot.ai_budget}]) {
+    dashboard.showLatest(snapshot);
+    dashboard.showDetail(snapshot);
+    assert.match(getElementById("detail").textContent, /已知累计 Token —/);
+    dashboard.showLatest(event);
+    dashboard.showDetail(event);
+    for (const id of ["evidence", "detail"]) {
+      assert.doesNotMatch(getElementById(id).textContent, /AI 请求预算|已知累计|剩余|NaN|undefined/);
+    }
+    assert.equal(getElementById("detail").textContent.includes("35 Token"), !!event.usage);
+  }
+});
+
 test("history hints prioritize the route that changed, search and status match one route", () => {
   const routes = [{...multi.cri_routes[1], changed: false}, {route_label: "pay", status: "recovered", changed: true}];
   assert.equal(dashboard.routeHint(routes), "pay · 已恢复");
