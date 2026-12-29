@@ -45,7 +45,26 @@ go run ./cmd/opsagent monitor --live --once --service orders-api \
 - 使用 `--discovery-rca`，同时提供 `--casebook` 和 `--casebook-env`。首次启用、停用或切换环境时需要独立历史库。案例库和历史库分开保存。启动时校验并读取一次，配置有误会在监控开始前报错。更新或撤销后重启才生效。新查询按新内容处理，已保存的历史引用不会被改写。
 - 只检索有样本的告警接口。请求数至少要达到 5 和该路由最低样本数中的较大值。信号来自本轮本地证据。仅有服务窗口指标、未关联的调用或与窗口冲突的依赖信号不能支持对应的依赖案例。
 - 每个案例的必要信号须全部出现。先按信号数降序，再按审核时间从新到旧、编号升序取前三条。该排序体现具体程度与时效。没有向量相似度、模型生成或额外日志查询。
-- 结果只带编号、修订、命中信号与程序内置的只读核查建议。检索在通知和可选模型复核之后进行，旧案正文不会被输入模型或写入监控历史。显式执行 `casebook search` 会输出历史叙述，请留意终端与重定向文件权限。
+- 结果只带编号、修订、命中信号、程序内置的只读核查建议和可选的模型引用标记。本地通知完成后检索，再进行可选的模型复核，旧案正文不会被输入模型或写入监控历史。显式执行 `casebook search` 会输出历史叙述，请留意终端与重定向文件权限。
+
+## 在面板区分历史和当前证据
+
+在桌面面板的最新窗口或事件详情中展开「排查证据」。先看当前观察、样本和证据缺口，再看「历史参考」。例如 KB-0001 修订 2 命中 HTTP 错误与请求耗时，只能提示核对网关和应用的响应位置。只有模型确实选择了该引用且通过本地校验时，才会显示「AI 已引用」。当前根因仍待确认。
+
+`discovery.casebook_status` 用 `disabled` 表示未开启，用 `enabled` 表示已开启，`omitted` 表示空间不足。极限空间下状态本身也可能省略。旧报告没有这个字段时，面板会读取已有的接口检索结果，没有结果则显示未记录。通知不包含历史详情。
+
+## 可选的模型引用
+
+仅配置 `--ai` 与本地案例库时，模型请求保持原样。只有同时提供 `--ai-case-references --ai --discovery-rca --casebook <file> --casebook-env <env>`，才会在原有白名单之外发送历史命中的固定信号和本次随机引用。开启前确认获准外发并了解[费用和限制](../../docs/monitor-ai.md)。无命中会跳过该接口，不消耗请求预算。该开关不允许对固定回放发起模型请求。
+
+引用只属于核查步骤对应的候选。模型可以不引用，但仍须提供当前证据。首次校验失败时，最多在原预算内纠正一次，复用本次临时编号。下一次决策会换一组编号。只有通过校验的引用会在本地加上 `cited: true`，临时编号不写入历史。
+
+以下测试在仓库根目录运行，用虚构数据和模拟响应验证引用归属、跨窗口重放、超时、预算与桌面显示，无需模型密钥。
+
+```sh
+go test -count=1 -run '^TestCasebook' ./internal/app
+node --test internal/dashboard/stream.test.js
+```
 
 ## 案例库约定
 
@@ -75,4 +94,6 @@ Build from the development branch. The released v0.9.0 CLI predates this feature
 
 Use a trusted, sanitized JSON file with `schema: 1`, up to 128 cases and a total size of 64 KiB. Keep one revision per ID. Only confirmed cases with matching service and environment, all required signals, and `reviewed_at <= window end < valid_until` qualify. Revoked cases never qualify. Rank by required signal count, review recency and ascending ID. Only the top three are returned. This is deterministic retrieval. No embedding or generation provider is required.
 
-Pass both flags with `--discovery-rca`. Use separate history when enabling, disabling or changing the casebook environment. Restart after replacing the file. Old journal entries retain their original citations. Scope labels are operator input, not authorization. Only the local search command displays past narrative. Monitor reports contain scoped IDs, revision numbers, matching signals and fixed read-only checks. A historical match does not establish causation or change alerts, notifications or model requests.
+Pass both flags with `--discovery-rca`. Use separate history when enabling, disabling or changing the casebook environment. Restart after replacing the file. Old journal entries retain their original citations. Scope labels are operator input, not authorization. Only the local search command displays past narrative. Monitor reports contain scoped IDs, revision numbers, matching signals and fixed read-only checks. A historical match does not establish causation or change alerts or notifications. Expand the evidence panel on the latest window or an event to see separate historical references. Disabled retrieval, insufficient evidence, no match, size omissions and legacy reports without results have distinct messages.
+
+Model inputs stay unchanged unless you also set `--ai-case-references` with `--ai`, `--discovery-rca` and both casebook flags. Get approval before sending matched signal names and per-decision handles. No match skips that route. Each handle belongs to one candidate and expires after the decision, including at most one budgeted correction. The model can omit the handle but must cite current evidence. Only validated references get `cited: true` locally. Stable IDs, narrative and checks stay local. Run the Go and Node commands above with synthetic data and mock responses. No API key is required.

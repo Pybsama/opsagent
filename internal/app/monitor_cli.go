@@ -21,6 +21,7 @@ import (
 
 type monitorConfig struct {
 	book                                *casebook
+	aiCaseReferences                    bool
 	caseEnv                             string
 	policyFile                          string
 	rules                               discoveryRules
@@ -54,6 +55,7 @@ func parseMonitor(ctx context.Context, args []string, out io.Writer) (monitorCon
 	c.stream.bind(fs)
 	singleString(fs, &c.policyFile, "discovery-policy", "自动发现本地 JSON 策略，包含按路由阈值与业务成功码")
 	var casePath string
+	fs.BoolVar(&c.aiCaseReferences, "ai-case-references", false, "允许向已启用的模型提供历史固定信号和本次临时引用，未命中则跳过复核")
 	singleString(fs, &casePath, "casebook", "接口初诊的只读本地案例库 JSON")
 	singleString(fs, &c.caseEnv, "casebook-env", "本地案例库的精确环境标签")
 	c.vl.bind(fs)

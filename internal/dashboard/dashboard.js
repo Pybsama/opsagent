@@ -492,7 +492,43 @@ function sampleSummary(sample, link) {
   return parts.join(" · ");
 }
 
-function diagnosisPanel(r, expanded) {
+function casebookPanel(a, status) {
+  const section = node("section", null, "casebook");
+  section.append(node("strong", "历史参考 · 仅供核查"));
+  function note(text) {
+    section.append(node("small", text, "muted"));
+    return section;
+  }
+  if (status === "disabled") return note("本次未启用案例库。");
+  if (status === "omitted") return note("报告空间不足，历史参考已省略。");
+  const recall = a.case_recall;
+  if (recall?.status === "insufficient") return note("当前证据不足，未检索案例。");
+  if (recall?.status === "no_match") return note("没有符合当前范围和信号的历史案例。");
+  // Older reports can have a route-level result without a report-level flag.
+  if (recall?.status !== "matched" || !Array.isArray(recall.references)) {
+    return note("此报告未记录案例检索结果。");
+  }
+  const refs = recall.references.slice(0, 3).filter(ref =>
+    typeof ref?.id === "string" && /^KB-[0-9]{4,10}$/.test(ref.id) &&
+    Number.isSafeInteger(ref.revision) && ref.revision > 0 && ref.revision <= 999999 &&
+    Array.isArray(ref.matched_signals) && ref.matched_signals.length > 0 &&
+    ref.matched_signals.length <= Object.keys(reviewNames).length &&
+    ref.matched_signals.every(key => typeof key === "string" && Object.hasOwn(reviewNames, key)) &&
+    typeof ref.next_check === "string" && ref.next_check.trim());
+  if (!refs.length) return note("历史引用不完整，无法展示。");
+  note("命中信号相似，仍需用当前请求验证，不能据此确认根因。");
+  for (const ref of refs) {
+    const item = node("div", null, "casebook-item");
+    const cited = ref.cited === true && ref.matched_signals.includes(a.review?.primary);
+    item.append(node("strong", ref.id + " · 修订 " + ref.revision + (cited ? " · AI 已引用" : "")),
+      node("span", "命中信号 · " + ref.matched_signals.map(reviewName).join("、")),
+      node("span", "只读核查 · " + ref.next_check));
+    section.append(item);
+  }
+  return section;
+}
+
+function diagnosisPanel(r, expanded, casebookStatus) {
   const a = r.rca;
   const samples = Array.isArray(a.samples) ? a.samples.slice(0, 3) : [];
   const panel = node("details", null, "route-diagnosis");
@@ -537,10 +573,11 @@ function diagnosisPanel(r, expanded) {
     const verdict = {aligned: "与本地优先级一致", disagrees: "与本地优先级不一致，请复核交集", inconclusive: "证据不足，无法比较优先级"};
     if (Object.hasOwn(verdict, status)) line("规则对照", verdict[status] + "。此对照不能确认根因。", status === "disagrees" ? "incomplete" : "");
   }
+  panel.append(casebookPanel(a, casebookStatus));
   return panel;
 }
 
-function discoveryEvidence(r, columns, expanded) {
+function discoveryEvidence(r, columns, expanded, casebookStatus) {
   const policy = r.policy;
   const sampled = validCount(r.requests) && r.requests > 0;
   // Slow requests use total traffic. Business failures use only known return codes.
@@ -584,7 +621,7 @@ function discoveryEvidence(r, columns, expanded) {
     if (policy.business_enabled) threshold("业务失败率", policy.business_percent, "%");
     if (limits.length) cell.append(node("small", (policy.custom ? "自定义阈值" : "默认阈值") + " · " + limits.join(" · ")));
   }
-  if (r.rca) cell.append(diagnosisPanel(r, expanded));
+  if (r.rca) cell.append(diagnosisPanel(r, expanded, casebookStatus));
   row.append(cell);
   return row;
 }
@@ -687,7 +724,7 @@ function discoveryBlock(d, heading, aiStatus, expanded = new Set()) {
   const body = node("tbody");
   for (const r of rows) {
     body.append(discoveryRow(r, headers));
-    if (enhanced(r)) body.append(discoveryEvidence(r, headers.length, expanded.has(r.id)));
+    if (enhanced(r)) body.append(discoveryEvidence(r, headers.length, expanded.has(r.id), d.casebook_status));
   }
   table.append(head, body);
   const list = node("div", null, "discovery-list");
